@@ -7,9 +7,9 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.56.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.56.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("v0.56")]
+[assembly: System.Reflection.AssemblyVersion("0.58.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.58.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("v0.58")]
 
 sealed partial class ReplayShelf
 {
@@ -19,22 +19,26 @@ sealed partial class ReplayShelf
         "Capture restart failed", "Replay unavailable", "Clip save failed", "Clip action failed", "Trim could not open",
         "Trim playback failed", "Trim export failed", "Rename failed", "Settings could not open", "Settings could not save",
         "Sound import failed", "Sound preview failed", "Clip sound unavailable", "Default sound unavailable", "Clip sound failed",
-        "Other error"
+        "Background image could not be loaded", "Video settings could not be applied", "Theme could not be imported",
+        "Theme could not be exported", "Shortcut could not be set", "Setup preferences could not be saved",
+        "Replay buffer preference could not be saved", "Trim options could not be applied", "Trim operation failed",
+        "Notification could not be shown", "clippings ran into a problem", "Other error"
     };
     static readonly string[] DiagnosticReasons =
     {
         "Disk full", "Access denied", "File locked", "Name already exists", "File missing",
         "Encoder unavailable", "Capture source unavailable", "Buffer not ready", "Timeout", "Invalid input",
-        "Unsupported media", "Unclassified"
+        "Unsupported media", "Audio device unavailable", "Unclassified"
     };
     static readonly string[] DiagnosticEncoders = { "nvenc", "amf", "qsv", "cpu", "auto", "unknown" };
     static readonly string[] DiagnosticCapture = { "wgc", "desktop-duplication", "not running" };
     static string ErrorLogPath { get { return Path.Combine(Data, "errors.txt"); } }
-    static string BuildNumber { get { return "v0.56"; } }
+    static string BuildNumber { get { return "v0.58"; } }
 
     static string ClassifyError(string detail)
     {
         string lower = (detail ?? "").ToLowerInvariant();
+        if (lower.Contains("no longer available in windows.")) return "Audio device unavailable";
         if (lower.Contains("disk full") || lower.Contains("no space left") || lower.Contains("not enough space")) return "Disk full";
         if (lower.Contains("access is denied") || lower.Contains("permission denied")) return "Access denied";
         if (lower.Contains("being used by another process") || lower.Contains("sharing violation")) return "File locked";
@@ -144,7 +148,7 @@ sealed partial class ReplayShelf
 
             Button copy;
             var footer = DialogFooter(dialog, "Copy report", out copy, "Close");
-            var save = new Button();
+            var save = new SmoothButton();
             StyleButton(save, "Save as .txt…", 128);
             footer.Controls.Add(save);
             var status = new Label { AutoSize = true, Padding = new Padding(5, 9, 5, 0), ForeColor = Muted };
@@ -164,7 +168,7 @@ sealed partial class ReplayShelf
                     catch (UnauthorizedAccessException) { status.Text = "Could not save"; }
                 }
             };
-            dialog.ShowDialog(owner);
+            ShowAnimatedDialog(dialog, owner);
         }
     }
 }

@@ -2,6 +2,7 @@
 AppId=Clippings
 AppName=clippings
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher=yarticann
 DefaultDirName={code:DefaultInstallDir}
 UsePreviousAppDir=no
@@ -59,7 +60,7 @@ begin
         Exit;
       end;
     except
-      Log('Could not read the existing Clippings Start menu shortcut.');
+      Log('Could not read the existing clippings Start menu shortcut.');
     end;
   end;
   if FileExists(AddBackslash(Result) + 'clippings.exe') then Exit;
@@ -97,27 +98,6 @@ var
   Saved: TArrayOfString;
 begin
   Result := '';
-  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'ffmpeg-path.txt', Saved) and (GetArrayLength(Saved) > 0) then
-  begin
-    Candidate := Trim(Saved[0]);
-    if HasFfmpeg(Candidate) then
-    begin
-      Result := Candidate;
-      Exit;
-    end;
-  end;
-  Candidate := ExtractFileDir(FileSearch('ffmpeg.exe', GetEnv('PATH')));
-  if HasFfmpeg(Candidate) then
-  begin
-    Result := Candidate;
-    Exit;
-  end;
-  Links := ExpandConstant('{localappdata}\Microsoft\WinGet\Links');
-  if HasFfmpeg(Links) then
-  begin
-    Result := Links;
-    Exit;
-  end;
   Packages := ExpandConstant('{localappdata}\Microsoft\WinGet\Packages');
   if FindFirst(Packages + '\Gyan.FFmpeg_*', Package) then
   begin
@@ -143,6 +123,27 @@ begin
     finally
       FindClose(Package);
     end;
+  end;
+  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'ffmpeg-path.txt', Saved) and (GetArrayLength(Saved) > 0) then
+  begin
+    Candidate := Trim(Saved[0]);
+    if HasFfmpeg(Candidate) then
+    begin
+      Result := Candidate;
+      Exit;
+    end;
+  end;
+  Candidate := ExtractFileDir(FileSearch('ffmpeg.exe', GetEnv('PATH')));
+  if HasFfmpeg(Candidate) then
+  begin
+    Result := Candidate;
+    Exit;
+  end;
+  Links := ExpandConstant('{localappdata}\Microsoft\WinGet\Links');
+  if HasFfmpeg(Links) then
+  begin
+    Result := Links;
+    Exit;
   end;
 end;
 
@@ -175,7 +176,10 @@ begin
   end;
   FfmpegDir := FindFfmpeg;
   if FfmpegDir = '' then
-    Result := Format('Setup could not find ffmpeg, ffprobe and ffplay after installing FFmpeg (exit code %d).', [ExitCode]);
+  begin
+    Log(Format('FFmpeg installation via Windows Package Manager returned exit code %d.', [ExitCode]));
+    Result := 'Setup could not find the required FFmpeg tools. Install the full Gyan FFmpeg package and run Setup again.';
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

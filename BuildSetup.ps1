@@ -2,7 +2,7 @@ param([string]$OutputPath, [string]$CompilerPath)
 
 $ErrorActionPreference = 'Stop'
 $diagnostics = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Diagnostics.cs') -Raw
-$release = [regex]::Match($diagnostics, 'AssemblyInformationalVersion\("v(?<version>\d+\.\d{2})"\)')
+$release = [regex]::Match($diagnostics, 'AssemblyInformationalVersion\("v(?<version>\d+\.\d{2}(?:\.\d+)?)"\)')
 if (!$release.Success) { throw 'Could not read the release version from Diagnostics.cs.' }
 $version = $release.Groups['version'].Value
 if (!$OutputPath) { $OutputPath = Join-Path (Get-Location).Path "clippings v$version Setup.exe" }
@@ -38,12 +38,10 @@ try {
         throw 'NAudio license did not match the expected release.'
     }
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $files = 'ReplayShelf.cs','Settings.cs','VideoSettings.cs','ClipActions.cs','Feedback.cs','DisplaySize.cs',
-        'Onboarding.cs','ClipStorage.cs','Diagnostics.cs','DialogLayout.cs'
-    $sources = $files | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $sources = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Select-Object -ExpandProperty FullName
     $app = Join-Path $stage 'clippings.exe'
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$app" "/win32icon:$PSScriptRoot\clippings.ico" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Microsoft.VisualBasic.dll /reference:System.Management.dll "/reference:$naudio" @sources
-    if ($LASTEXITCODE -ne 0) { throw 'Clippings compilation failed.' }
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$app" "/win32icon:$PSScriptRoot\clippings.ico" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Microsoft.VisualBasic.dll /reference:System.Management.dll /reference:System.Web.Extensions.dll "/reference:$naudio" @sources
+    if ($LASTEXITCODE -ne 0) { throw 'clippings compilation failed.' }
 
     & $CompilerPath "/DAppVersion=$version" "/DPayloadDir=$stage" '/DOutputName=ClippingsSetup' "/O$stage" (Join-Path $PSScriptRoot 'ClippingsSetup.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }

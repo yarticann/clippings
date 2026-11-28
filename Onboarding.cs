@@ -54,10 +54,10 @@ sealed partial class ReplayShelf
 
     void CheckShortcut(ClipKey key)
     {
-        if (key.Code == 123) throw new IOException("Windows reserves F12. Choose another key.");
+        if (key.Code == 123) throw new ActionableError("Windows reserves F12. Choose another key.");
         if (hotkeyRegistered && key.Same(registeredKey)) return;
         if (!RegisterHotKey(Handle, 2, 0x4000 | key.Modifiers, key.Code))
-            throw new IOException(key.Label + " is reserved by Windows or in use by another app.");
+            throw new ActionableError(key.Label + " is reserved by Windows or in use by another app.");
         UnregisterHotKey(Handle, 2);
     }
 
@@ -73,7 +73,13 @@ sealed partial class ReplayShelf
         try
         {
             var readout = new Label { Left = 17, Top = 15, Width = 436, Height = 61, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Text = "Press your new save shortcut.", ForeColor = Ink };
-            using (var picker = new KeyCaptureForm(delegate(ClipKey key) { selected = key; readout.Text = key.Label; }))
+            Button use = null;
+            using (var picker = new KeyCaptureForm(delegate(ClipKey key)
+            {
+                selected = key;
+                readout.Text = key.Label;
+                if (use != null) use.Enabled = !key.Same(existing);
+            }))
             {
                 picker.Text = "Set save hotkey";
                 picker.ClientSize = new Size(470, 133);
@@ -84,12 +90,12 @@ sealed partial class ReplayShelf
                 picker.Icon = Icon;
                 picker.MinimizeBox = picker.ShowInTaskbar = false;
                 picker.Controls.Add(readout);
-                Button use;
                 DialogFooter(picker, "Use shortcut", out use);
+                use.Enabled = false;
                 use.Click += delegate
                 {
                     try { CheckShortcut(selected); picker.DialogResult = DialogResult.OK; }
-                    catch (IOException error) { readout.Text = error.Message; }
+                    catch (IOException error) { readout.Text = ExplainFailure("Shortcut could not be set", error); }
                 };
                 return picker.ShowDialog(owner) == DialogResult.OK ? selected : existing;
             }
@@ -128,7 +134,7 @@ sealed partial class ReplayShelf
             var location = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             path.Dock = DockStyle.None;
             path.Width = 330;
-            var browse = new Button();
+            var browse = new SmoothButton();
             StyleButton(browse, "Browse…", 95);
             browse.Click += delegate
             {
@@ -136,7 +142,7 @@ sealed partial class ReplayShelf
                     if (chooser.ShowDialog(wizard) == DialogResult.OK) path.Text = chooser.SelectedPath;
             };
             location.Controls.Add(path); location.Controls.Add(browse);
-            var bind = new Button { Anchor = AnchorStyles.Left };
+            var bind = new SmoothButton { Anchor = AnchorStyles.Left };
             StyleButton(bind, key.Label + "  ·  Change", 230);
             bind.Click += delegate { key = PickShortcut(wizard, key); bind.Text = key.Label + "  ·  Change"; };
             var quality = (settings.Video ?? LegacyVideo(settings)).Copy();
@@ -152,8 +158,8 @@ sealed partial class ReplayShelf
             wizard.Controls.Add(table);
             Button nextStep;
             var footer = DialogFooter(wizard, "Save and continue", out nextStep);
-            var startTest = new Button { Visible = false };
-            var watch = new Button { Visible = false };
+            var startTest = new SmoothButton { Visible = false };
+            var watch = new SmoothButton { Visible = false };
             StyleButton(startTest, "Start test", 103);
             StyleButton(watch, "Play test clip", 111);
             footer.Controls.Add(startTest); footer.Controls.Add(watch);
@@ -167,7 +173,7 @@ sealed partial class ReplayShelf
                 {
                     CheckShortcut(key);
                     string folder = path.Text.Trim();
-                    if (!Path.IsPathRooted(folder) || folder.Length < 3) throw new IOException("Choose a full clip folder path.");
+                    if (!Path.IsPathRooted(folder) || folder.Length < 3) throw new ActionableError("Choose a full clip folder path.");
                     folder = Path.GetFullPath(folder);
                     Directory.CreateDirectory(folder);
                     var updated = (ShelfSettings)settings.CloneForSetup();
@@ -189,11 +195,11 @@ sealed partial class ReplayShelf
                     statusLine.Text = recorder == null ? "Start the test, then press " + key.Label + "." :
                         "The existing buffer is still running. Press " + key.Label + " to test saving. New capture settings apply after a restart.";
                 }
-                catch (Exception error) { statusLine.Text = error.Message; }
+                catch (Exception error) { statusLine.Text = ExplainFailure("Setup preferences could not be saved", error); }
             };
             startTest.Click += delegate
             {
-                if (recorder == null && !starting) { startedHere = true; ToggleCapture(); }
+                if (recorder == null && !starting) { startedHere = true; ToggleCapture(false); }
                 startTest.Enabled = false;
                 priorClip = lastSaved;
                 testTimer.Start();
@@ -213,9 +219,9 @@ sealed partial class ReplayShelf
             wizard.FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (startedHere && (starting || saving)) { e.Cancel = true; return; }
-                if (startedHere && recorder != null) ToggleCapture();
+                if (startedHere && recorder != null) ToggleCapture(false);
             };
-            wizard.ShowDialog(this);
+            ShowAnimatedDialog(wizard, this);
         }
     }
 }

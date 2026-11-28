@@ -90,8 +90,7 @@ $timer.Add_Tick({
         $installButton.Text = 'Open clippings'
         $cancel.Text = 'Close'
     } else {
-        $failure = (Get-Content $script:installErrors -ErrorAction SilentlyContinue | Select-Object -First 1)
-        $status.Text = if ($failure) { $failure } else { if ($null -eq $code) { "Setup ended without reporting a result. Try running Setup again." } else { "Setup failed with exit code $code." } }
+        $status.Text = 'Setup could not finish. Check your internet connection and try again. If it still fails, choose a different install folder.'
         $path.Enabled = $browse.Enabled = $desktop.Enabled = $startup.Enabled = $true
     }
     $installButton.Enabled = $cancel.Enabled = $true
@@ -99,8 +98,10 @@ $timer.Add_Tick({
 $installButton.Add_Click({
     if ($script:installed) {
         $installedExe = Join-Path $script:chosenInstall 'clippings.exe'
-        if ($updating) { Start-Process $installedExe } else { Start-Process $installedExe -ArgumentList '--setup-guide' }
-        $form.Close()
+        try {
+            if ($updating) { Start-Process $installedExe } else { Start-Process $installedExe -ArgumentList '--setup-guide' }
+            $form.Close()
+        } catch { $status.Text = 'clippings could not open. Repair the installation by running Setup again.' }
         return
     }
     if (Get-Process clippings,ReplayShelf -ErrorAction SilentlyContinue) {
@@ -108,7 +109,7 @@ $installButton.Add_Click({
         return
     }
     try { $script:chosenInstall = Resolve-ClippingsInstallPath $path.Text }
-    catch { $status.Text = $_.Exception.Message; return }
+    catch { $status.Text = 'Choose a valid install folder outside your portable copy of clippings.'; return }
     $path.Text = $script:chosenInstall
     foreach ($log in @($script:installLog,$script:installErrors)) {
         if ($log) { Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue }
@@ -125,7 +126,7 @@ $installButton.Add_Click({
         $null = $script:installer.Handle
         $path.Enabled = $browse.Enabled = $desktop.Enabled = $startup.Enabled = $installButton.Enabled = $cancel.Enabled = $false
         $timer.Start()
-    } catch { $status.Text = $_.Exception.Message }
+    } catch { $status.Text = 'Setup could not start. Close this window and open Setup again.' }
 })
 $form.Add_FormClosing({ param($sender,$e) if ($script:installer -and !$script:installer.HasExited) { $e.Cancel = $true } })
 try { [void]$form.ShowDialog() }

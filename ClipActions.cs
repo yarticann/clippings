@@ -34,13 +34,13 @@ sealed partial class ReplayShelf
                 await Task.Run(() => DuplicateClip(file.FullName));
                 RefreshLibrary();
             }
-            catch (Exception error) { ReportFailure("Clip action failed", error.Message); }
+            catch (Exception error) { ReportFailure("Clip action failed", error); }
             finally { if (!menu.IsDisposed) menu.Enabled = true; }
         });
         menu.Items.Add("Trim…", null, async delegate
         {
             try { await TrimClip(file); }
-            catch (Exception error) { ReportFailure("Trim could not open", error.Message); }
+            catch (Exception error) { ReportFailure("Trim could not open", error); }
         });
         menu.Items.Add("Open file location", null, delegate
         {
@@ -53,12 +53,18 @@ sealed partial class ReplayShelf
 
     ContextMenuStrip CreateThemedMenu()
     {
-        var menu = new ContextMenuStrip { BackColor = Color.FromArgb(19, 12, 29), ForeColor = Ink, ShowImageMargin = false,
+        var menu = new ContextMenuStrip { BackColor = Surface, ForeColor = SurfaceInk, ShowImageMargin = false,
             Padding = new Padding(5), Renderer = new ToolStripProfessionalRenderer(new MenuColors()) };
+        menu.Opening += delegate
+        {
+            menu.BackColor = Surface;
+            menu.ForeColor = SurfaceInk;
+            foreach (ToolStripItem item in menu.Items) item.ForeColor = SurfaceInk;
+        };
         menu.ItemAdded += delegate(object sender, ToolStripItemEventArgs args)
         {
             var item = args.Item;
-            item.ForeColor = Ink;
+            item.ForeColor = SurfaceInk;
             if (!(item is ToolStripMenuItem)) return;
             item.Padding = new Padding(12, 7, 12, 7);
             item.Font = Font;
@@ -68,11 +74,11 @@ sealed partial class ReplayShelf
 
     sealed class MenuColors : ProfessionalColorTable
     {
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(19, 12, 29); } }
-        public override Color MenuBorder { get { return Color.FromArgb(84, 57, 111); } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(58, 34, 83); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(122, 75, 164); } }
-        public override Color SeparatorDark { get { return Color.FromArgb(65, 46, 84); } }
+        public override Color ToolStripDropDownBackground { get { return Surface; } }
+        public override Color MenuBorder { get { return AccentBorder; } }
+        public override Color MenuItemSelected { get { return SelectedAccent; } }
+        public override Color MenuItemBorder { get { return AccentBorder; } }
+        public override Color SeparatorDark { get { return AccentBorder; } }
         public override Color SeparatorLight { get { return SeparatorDark; } }
     }
 
@@ -83,7 +89,7 @@ sealed partial class ReplayShelf
             action();
             if (refresh) RefreshLibrary();
         }
-        catch (Exception error) { ReportFailure("Clip action failed", error.Message); }
+        catch (Exception error) { ReportFailure("Clip action failed", error); }
     }
 
     static string RenamePath(string source, string name)
@@ -91,11 +97,11 @@ sealed partial class ReplayShelf
         name = name.Trim();
         if (name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
         if (String.IsNullOrWhiteSpace(name) || name.EndsWith(".") || name.EndsWith(" ") || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            throw new IOException("Enter a valid Windows filename.");
+            throw new ActionableError("Enter a valid Windows filename.");
         string stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
         if (new[] { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" }.Contains(stem) ||
             (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && "123456789¹²³".Contains(stem[3])))
-            throw new IOException("That filename is reserved by Windows.");
+            throw new ActionableError("That filename is reserved by Windows.");
         return Path.Combine(Path.GetDirectoryName(source), name + Path.GetExtension(source));
     }
 
@@ -105,7 +111,7 @@ sealed partial class ReplayShelf
         if (target == source) return;
         if (!String.Equals(target, source, StringComparison.OrdinalIgnoreCase))
         {
-            if (File.Exists(target)) throw new IOException("A clip with that name already exists.");
+            if (File.Exists(target)) throw new ActionableError("A clip with that name already exists.");
             File.Move(source, target);
             return;
         }
@@ -124,12 +130,18 @@ sealed partial class ReplayShelf
             dialog.Shown += delegate { entry.Focus(); entry.SelectAll(); };
             Button save;
             DialogFooter(dialog, "Rename", out save);
+            save.Enabled = false;
+            entry.TextChanged += delegate
+            {
+                save.Enabled = !String.IsNullOrWhiteSpace(entry.Text) &&
+                    !String.Equals(entry.Text.Trim(), Path.GetFileNameWithoutExtension(file.Name), StringComparison.Ordinal);
+            };
             save.Click += delegate
             {
                 try { MoveClip(file.FullName, entry.Text); dialog.DialogResult = DialogResult.OK; }
-                catch (Exception error) { ReportFailure("Rename failed", error.Message); }
+                catch (Exception error) { ReportFailure("Rename failed", error); }
             };
-            dialog.ShowDialog(this);
+            ShowAnimatedDialog(dialog, this);
         }
     }
 
@@ -175,12 +187,12 @@ sealed partial class ReplayShelf
             recycle.Width = 159;
             recycle.Enabled = canRecycle;
             recycle.DialogResult = DialogResult.Yes;
-            var permanent = new Button { DialogResult = DialogResult.No };
+            var permanent = new SmoothButton { DialogResult = DialogResult.No };
             StyleButton(permanent, "Delete permanently", 157);
             footer.Controls.Add(permanent);
             dialog.AcceptButton = dialog.CancelButton;
             dialog.Shown += delegate { dialog.ActiveControl = (Control)dialog.CancelButton; };
-            var choice = dialog.ShowDialog(this);
+            var choice = ShowAnimatedDialog(dialog, this);
             if (choice == DialogResult.No) File.Delete(file.FullName);
             else if (choice == DialogResult.Yes)
             {
@@ -195,7 +207,7 @@ sealed partial class ReplayShelf
         string response = RunTool("ffprobe.exe", "-v error -show_entries format=duration -of csv=p=0 " + Quote(path));
         double length;
         if (!Double.TryParse(response.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out length) || Double.IsNaN(length) || length <= 0)
-            throw new IOException("Could not read clip duration.");
+            throw new ActionableError("Could not read clip duration.");
         return length;
     }
 
@@ -241,6 +253,7 @@ sealed partial class ReplayShelf
             TrimDestination destination = null;
             Button save;
             DialogFooter(dialog, "Save", out save);
+            entry.TextChanged += delegate { save.Enabled = !String.IsNullOrWhiteSpace(entry.Text); };
             save.Click += delegate
             {
                 try
@@ -248,18 +261,18 @@ sealed partial class ReplayShelf
                     string target = RenamePath(file.FullName, entry.Text);
                     bool same = String.Equals(target, file.FullName, StringComparison.OrdinalIgnoreCase);
                     if (same && copy.Checked)
-                        throw new IOException("Choose a different name for the copy.");
+                        throw new ActionableError("Choose a different name for the copy.");
                     if (!same && File.Exists(target))
-                        throw new IOException("A different clip already has that name.");
+                        throw new ActionableError("A different clip already has that name.");
                     if (replace.Checked && MessageBox.Show(dialog, "Replace “" + file.Name +
                         "” with the trimmed clip? This cannot be undone.", "Overwrite original",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                     destination = new TrimDestination { Path = target, ReplaceOriginal = replace.Checked };
                     dialog.DialogResult = DialogResult.OK;
                 }
-                catch (Exception error) { message.Text = error.Message; }
+                catch (Exception error) { message.Text = ExplainFailure("Trim options could not be applied", error); }
             };
-            return dialog.ShowDialog(owner) == DialogResult.OK ? destination : null;
+            return ShowAnimatedDialog(dialog, owner) == DialogResult.OK ? destination : null;
         }
     }
 
@@ -267,7 +280,7 @@ sealed partial class ReplayShelf
     {
         var available = await Encoders.Value;
         var encoder = available.FirstOrDefault(item => item.Codecs.Contains("h264"));
-        if (encoder == null) throw new IOException("No encoder is available for trim export.");
+        if (encoder == null) throw new ActionableError("No encoder is available for trim export.");
         return await Task.Run(delegate
         {
             string pending = Path.Combine(Path.GetDirectoryName(source), Guid.NewGuid().ToString("N") + ".partial");
@@ -291,10 +304,10 @@ sealed partial class ReplayShelf
                 string framePacket = RunTool("ffprobe.exe", "-v error -select_streams v:0 -read_intervals %+#1 -show_entries packet=size -of csv=p=0 " + Quote(pending));
                 int packetSize;
                 if (!Int32.TryParse(framePacket.Trim(), out packetSize) || packetSize <= 0)
-                    throw new IOException("The selected range produced no video. The original was preserved.");
+                    throw new ActionableError("The selected range produced no video. The original was preserved.");
                 original.Refresh();
                 if (!original.Exists || original.Length != originalLength || original.LastWriteTimeUtc != originalWrite)
-                    throw new IOException("The original clip changed during export. It was preserved.");
+                    throw new ActionableError("The original clip changed during export. It was preserved.");
 
                 if (String.Equals(source, output, StringComparison.OrdinalIgnoreCase))
                 {
@@ -327,6 +340,79 @@ sealed partial class ReplayShelf
     [DllImport("user32.dll")]
     static extern IntPtr GetParent(IntPtr window);
 
+    static string VideoTimestamp(decimal seconds)
+    {
+        long whole = (long)Decimal.Truncate(seconds);
+        long minutes = whole / 60;
+        return minutes < 60
+            ? String.Format("{0}:{1:00}", minutes, whole % 60)
+            : String.Format("{0}:{1:00}:{2:00}", minutes / 60, minutes % 60, whole % 60);
+    }
+
+    sealed class TimestampInput : NumericUpDown
+    {
+        protected override void UpdateEditText()
+        {
+            if (UserEdit) ValidateEditText();
+            ChangingText = true;
+            Text = VideoTimestamp(Value);
+        }
+
+        protected override void ValidateEditText()
+        {
+            string input = Text.Trim();
+            UserEdit = false;
+            decimal seconds;
+            if (input != VideoTimestamp(Value) && TryReadTimestamp(input, out seconds))
+                Value = Math.Min(Maximum, seconds);
+            UpdateEditText();
+        }
+
+        static bool TryReadTimestamp(string input, out decimal seconds)
+        {
+            seconds = 0;
+            var parts = input.Split(':');
+            if (parts.Length != 2 && parts.Length != 3) return false;
+            for (int index = 0; index < parts.Length; index++)
+            {
+                int part;
+                if (!Int32.TryParse(parts[index], NumberStyles.None, CultureInfo.InvariantCulture, out part) ||
+                    (index > 0 && part >= 60)) return false;
+                seconds = seconds * 60 + part;
+            }
+            return true;
+        }
+
+        protected override void OnTextBoxKeyPress(object sender, KeyPressEventArgs e)
+        {
+            e.Handled = !Char.IsControl(e.KeyChar) && !Char.IsDigit(e.KeyChar) && e.KeyChar != ':';
+        }
+
+        public override void UpButton()
+        {
+            if (UserEdit) ValidateEditText();
+            base.UpButton();
+        }
+
+        public override void DownButton()
+        {
+            if (UserEdit) ValidateEditText();
+            base.DownButton();
+        }
+    }
+
+    static NumericUpDown TrimTimeInput(int left, decimal maximum, decimal value, string label, bool exact)
+    {
+        var input = exact ? new NumericUpDown() : new TimestampInput();
+        input.SetBounds(left, 393, 102, input.Height);
+        input.Maximum = maximum;
+        input.DecimalPlaces = exact ? 2 : 0;
+        input.Increment = exact ? 0.1m : 1m;
+        input.Value = value;
+        input.AccessibleName = label;
+        return input;
+    }
+
     async Task TrimClip(FileInfo file)
     {
         double length = await Task.Run(() => ClipSeconds(file.FullName));
@@ -337,31 +423,68 @@ sealed partial class ReplayShelf
             var picture = new PictureBox { Left = 16, Top = 12, Width = 622, Height = 290, BackColor = Color.Black, SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Clip preview" };
             dialog.Controls.Add(picture);
             int ticks = Math.Max(1, (int)Math.Min(Int32.MaxValue, Math.Floor(length * 100)));
-            var scrub = new ResizeTrackBar { Left = 14, Top = 304, Width = 625, Maximum = ticks, TickStyle = TickStyle.None, AccessibleName = "Preview position" };
+            var trimStart = new ClipSlider { Maximum = ticks, SmallChange = 10, LargeChange = 100 };
+            var trimEnd = new ClipSlider { Maximum = ticks, Value = ticks, SmallChange = 10, LargeChange = 100 };
+            var scrub = new ClipSlider { Maximum = ticks, AccessibleName = "Trim timeline and playback position", SmallChange = 10, LargeChange = 100 };
+            scrub.SetTrimHandles(trimStart, trimEnd);
             dialog.Controls.Add(scrub);
             decimal max = (decimal)length;
-            var start = new NumericUpDown { Left = 83, Top = 393, Width = 102, Maximum = max, DecimalPlaces = 2, Increment = 0.1M, AccessibleName = "Start time in seconds" };
-            var end = new NumericUpDown { Left = 250, Top = 393, Width = 102, Maximum = max, Value = max, DecimalPlaces = 2, Increment = 0.1M, AccessibleName = "End time in seconds" };
+            bool exact = settings.MaxPrecision && settings.TrimDecimalSeconds;
+            var start = TrimTimeInput(83, max, 0, "Start time", exact);
+            var end = TrimTimeInput(250, max, max, "End time", exact);
+            Func<decimal, string> previewTime = value => exact ? value.ToString("0.00") + " s" : VideoTimestamp(value);
             dialog.Controls.Add(start);
             dialog.Controls.Add(end);
-            var startLabel = new Label { Text = "Start (s)", Left = 17, Width = 65 };
-            var endLabel = new Label { Text = "End (s)", Left = 191, Width = 59 };
+            var startLabel = new Label { Text = exact ? "Start (s)" : "Start", Left = 17, Width = 65 };
+            var endLabel = new Label { Text = exact ? "End (s)" : "End", Left = 191, Width = 59 };
             dialog.Controls.Add(startLabel);
             dialog.Controls.Add(endLabel);
-            var markStart = new Button { Left = 373, Top = 390 };
-            var markEnd = new Button { Left = 508, Top = 390 };
+            var markStart = new SmoothButton { Left = 373, Top = 390 };
+            var markEnd = new SmoothButton { Left = 508, Top = 390 };
             StyleButton(markStart, "Set start here", 124);
             StyleButton(markEnd, "Set end here", 124);
-            markStart.Click += delegate { start.Value = Math.Min(max, scrub.Value / 100M); };
-            markEnd.Click += delegate { end.Value = scrub.Value == scrub.Maximum ? max : Math.Min(max, scrub.Value / 100M); };
-            start.ValueChanged += delegate { scrub.Value = Math.Min(ticks, (int)(start.Value * 100)); };
-            end.ValueChanged += delegate { scrub.Value = Math.Min(ticks, (int)(end.Value * 100)); };
+            Func<int, decimal> sliderTime = value => value == ticks ? max : Math.Min(max, value / 100M);
+            Func<int, decimal> scrubTime = value => value == trimStart.Value ? start.Value :
+                value == trimEnd.Value ? end.Value : Math.Max(start.Value, Math.Min(end.Value, sliderTime(value)));
+            scrub.SetValueDescription(value => previewTime(scrubTime(value)));
+            markStart.Click += delegate { start.Value = scrubTime(scrub.Value); };
+            markEnd.Click += delegate { end.Value = scrubTime(scrub.Value); };
+            Action stopPlayback = null;
+            bool syncingTrim = false;
+            Action syncTrim = delegate
+            {
+                if (syncingTrim) return;
+                syncingTrim = true;
+                try
+                {
+                    if (stopPlayback != null) stopPlayback();
+                    trimStart.Value = Math.Min(ticks, (int)(start.Value * 100));
+                    trimEnd.Value = Math.Min(ticks, (int)(end.Value * 100));
+                    scrub.Value = scrub.Value;
+                    scrub.RefreshValueDescription();
+                }
+                finally { syncingTrim = false; }
+            };
+            trimStart.ValueChanged += delegate
+            {
+                if (syncingTrim) return;
+                start.Value = Math.Min(sliderTime(trimStart.Value), Math.Max(0, end.Value - 0.01M));
+                syncTrim();
+            };
+            trimEnd.ValueChanged += delegate
+            {
+                if (syncingTrim) return;
+                end.Value = Math.Max(sliderTime(trimEnd.Value), Math.Min(max, start.Value + 0.01M));
+                syncTrim();
+            };
+            start.ValueChanged += delegate { syncTrim(); };
+            end.ValueChanged += delegate { syncTrim(); };
             dialog.Controls.Add(markStart);
             dialog.Controls.Add(markEnd);
             var state = new Label { Left = 17, Top = 438, Width = 610, Height = 27, ForeColor = Muted };
             dialog.Controls.Add(state);
 
-            var play = new Button { Left = 16, Top = 350 };
+            var play = new SmoothButton { Left = 16, Top = 350 };
             StyleButton(play, "Play from here", 141);
             dialog.Controls.Add(play);
             Process player = null;
@@ -382,7 +505,7 @@ sealed partial class ReplayShelf
                 request();
             };
 
-            Action stopPlayback = delegate
+            stopPlayback = delegate
             {
                 playbackClock.Stop();
                 var current = player;
@@ -403,7 +526,7 @@ sealed partial class ReplayShelf
                 {
                     int code = player.ExitCode;
                     stopPlayback();
-                    if (code != 0) ReportFailure("Trim playback failed", playerFailure ?? "The preview player stopped.");
+                    if (code != 0) ReportFailure("Trim playback failed", new IOException(playerFailure ?? "The preview player stopped."));
                     return;
                 }
                 if (playerWindow == IntPtr.Zero)
@@ -419,7 +542,7 @@ sealed partial class ReplayShelf
                             !SetWindowPos(child, IntPtr.Zero, 0, 0, picture.Width, picture.Height, 0x0074))
                         {
                             stopPlayback();
-                            ReportFailure("Trim playback failed", "Windows could not attach the preview to Trim.");
+                            ReportActionableFailure("Trim playback failed", "Windows could not open the preview inside Trim. Close Trim and try again.");
                             return;
                         }
                         playerWindow = child;
@@ -427,7 +550,7 @@ sealed partial class ReplayShelf
                     else if (openingPlayer.ElapsedMilliseconds > 6000)
                     {
                         stopPlayback();
-                        ReportFailure("Trim playback failed", "The preview player did not open.");
+                        ReportActionableFailure("Trim playback failed", "The preview player did not open. Close Trim and try again.");
                         return;
                     }
                 }
@@ -436,14 +559,16 @@ sealed partial class ReplayShelf
                 followingPlayer = true;
                 try { scrub.Value = (int)Math.Min(ticks, centiseconds); }
                 finally { followingPlayer = false; }
-                state.Text = "Preview at " + (scrub.Value / 100M).ToString("0.00") + " s";
+                state.Text = "Preview at " + previewTime(scrubTime(scrub.Value));
+                if (centiseconds >= end.Value * 100M) stopPlayback();
             };
             Action<decimal> playAt = delegate(decimal position)
             {
+                if (position >= end.Value) return;
                 try
                 {
                     string ffplay = Path.Combine(ToolFolder, "ffplay.exe");
-                    if (!File.Exists(ffplay)) throw new IOException("ffplay.exe is required for in-window playback. Install the full FFmpeg package.");
+                    if (!File.Exists(ffplay)) throw new ActionableError("ffplay.exe is required for in-window playback. Install the full FFmpeg package.");
                     System.Threading.Interlocked.Exchange(ref playerPosition, -1);
                     playerFailure = null;
                     openingPlayer = Stopwatch.StartNew();
@@ -452,7 +577,8 @@ sealed partial class ReplayShelf
                         StartInfo = new ProcessStartInfo(ffplay,
                             "-hide_banner -loglevel error -stats -autoexit -window_title " + Quote("clippings preview") +
                             " -left -32000 -top -32000 -x " + picture.Width + " -y " + picture.Height +
-                            " -ss " + position.ToString(CultureInfo.InvariantCulture) + " -i " + Quote(file.FullName))
+                            " -ss " + position.ToString(CultureInfo.InvariantCulture) + " -i " + Quote(file.FullName) +
+                            " -t " + (end.Value - position).ToString(CultureInfo.InvariantCulture))
                         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true }
                     };
                     player.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args)
@@ -476,14 +602,14 @@ sealed partial class ReplayShelf
                 catch (Exception error)
                 {
                     stopPlayback();
-                    state.Text = error.Message;
-                    ReportFailure("Trim playback failed", error.Message);
+                    state.Text = ExplainFailure("Trim playback failed", error);
+                    SetStatus(state.Text);
                 }
             };
             play.Click += delegate
             {
                 if (player != null) { stopPlayback(); return; }
-                playAt(scrub.Value == ticks ? 0 : scrub.Value / 100M);
+                playAt(scrub.Value == trimEnd.Value ? start.Value : scrubTime(scrub.Value));
             };
             dialog.Shown += delegate { request(); };
             debounce.Tick += async delegate
@@ -492,7 +618,7 @@ sealed partial class ReplayShelf
                 if (seekPending && player != null)
                 {
                     if (scrub.Capture || (Control.MouseButtons & MouseButtons.Left) != MouseButtons.None) { request(); return; }
-                    decimal target = Math.Max(0, Math.Min(max - 0.1M, scrub.Value / 100M));
+                    decimal target = scrub.Value == trimEnd.Value ? end.Value : scrubTime(scrub.Value);
                     stopPlayback();
                     playAt(target);
                     return;
@@ -502,7 +628,7 @@ sealed partial class ReplayShelf
                 int requested = scrub.Value;
                 try
                 {
-                    decimal position = Math.Max(0, Math.Min(max - 0.1M, requested / 100M));
+                    decimal position = Math.Max(start.Value, Math.Min(max - 0.01M, scrubTime(requested)));
                     var frame = await Task.Run(() => TrimPreview(file.FullName, position));
                     if (dialog.IsDisposed || player != null || scrub.Value != requested) frame.Dispose();
                     else
@@ -510,10 +636,10 @@ sealed partial class ReplayShelf
                         var old = picture.Image;
                         picture.Image = frame;
                         if (old != null) old.Dispose();
-                        state.Text = "Preview at " + (requested / 100M).ToString("0.00") + " s";
+                        state.Text = "Preview at " + previewTime(scrubTime(requested));
                     }
                 }
-                catch (Exception error) { if (!dialog.IsDisposed && !exporting) state.Text = error.Message; }
+                catch (Exception error) { if (!dialog.IsDisposed && !exporting) state.Text = ExplainFailure("Trim operation failed", error); }
                 finally
                 {
                     previewBusy = false;
@@ -536,7 +662,7 @@ sealed partial class ReplayShelf
                 {
                     picture.SetBounds(16, 12, previewWidth, previewHeight);
                     int bottom = picture.Bottom;
-                    scrub.SetBounds(14, bottom + 2, previewWidth + 3, scrub.Height);
+                    scrub.SetBounds(17, bottom + 2, previewWidth, 30);
                     play.Top = bottom + 48;
                     start.Top = end.Top = bottom + 91;
                     startLabel.Top = endLabel.Top = bottom + 95;
@@ -561,6 +687,10 @@ sealed partial class ReplayShelf
                 });
             };
             layoutPreview();
+            Action updateSaveTrim = () => save.Enabled = !exporting && end.Value > start.Value;
+            start.ValueChanged += delegate { updateSaveTrim(); };
+            end.ValueChanged += delegate { updateSaveTrim(); };
+            updateSaveTrim();
             dialog.FormClosing += delegate(object sender, FormClosingEventArgs args) { if (exporting) args.Cancel = true; };
             save.Click += async delegate
             {
@@ -579,10 +709,10 @@ sealed partial class ReplayShelf
                     exporting = false;
                     dialog.DialogResult = DialogResult.OK;
                 }
-                catch (Exception error) { state.Text = error.Message; ReportFailure("Trim export failed", error.Message); }
-                finally { exporting = false; save.Enabled = true; play.Enabled = true; }
+                catch (Exception error) { state.Text = ExplainFailure("Trim export failed", error); }
+                finally { exporting = false; updateSaveTrim(); play.Enabled = true; }
             };
-            try { if (dialog.ShowDialog(this) == DialogResult.OK) RefreshLibrary(); }
+            try { if (ShowAnimatedDialog(dialog, this) == DialogResult.OK) RefreshLibrary(); }
             finally
             {
                 stopPlayback();

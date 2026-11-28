@@ -14,7 +14,38 @@ sealed partial class ReplayShelf
     const string AppName = "clippings";
     const string SoundFilter = "Audio files|*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.opus;*.wma;*.aiff;*.aif|All files|*.*";
 
+    const string NotificationAppId = "yarticann.Clippings";
+    object notificationSender;
     SoundPlayer clipSound;
+
+    void ShowWindowsNotification(string title, string message)
+    {
+        try
+        {
+            const string notifications = "Windows.UI.Notifications.";
+            const string projection = ", Windows, ContentType=WindowsRuntime";
+            if (notificationSender == null)
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + NotificationAppId))
+                    key.SetValue("DisplayName", AppName);
+                var manager = Type.GetType(notifications + "ToastNotificationManager" + projection, true);
+                notificationSender = manager.GetMethod("CreateToastNotifier", new[] { typeof(string) })
+                    .Invoke(null, new object[] { NotificationAppId });
+            }
+
+            var xmlType = Type.GetType("Windows.Data.Xml.Dom.XmlDocument" + projection, true);
+            var xml = Activator.CreateInstance(xmlType);
+            string content = "<toast><visual><binding template=\"ToastGeneric\"><text>" +
+                System.Security.SecurityElement.Escape(title) + "</text><text>" +
+                System.Security.SecurityElement.Escape(message) + "</text></binding></visual></toast>";
+            xmlType.GetMethod("LoadXml", new[] { typeof(string) }).Invoke(xml, new object[] { content });
+            var toastType = Type.GetType(notifications + "ToastNotification" + projection, true);
+            var toast = Activator.CreateInstance(toastType, xml);
+            var notifierType = Type.GetType(notifications + "ToastNotifier" + projection, true);
+            notifierType.GetMethod("Show", new[] { toastType }).Invoke(notificationSender, new[] { toast });
+        }
+        catch (Exception error) { RecordDiagnosticFailure("Notification could not be shown", error.GetBaseException().Message); }
+    }
 
     static string ImportClipSound(string source)
     {
@@ -65,7 +96,7 @@ sealed partial class ReplayShelf
             path = Environment.ExpandEnvironmentVariables(setting);
         }
         if (!File.Exists(path) || new FileInfo(path).Length > 2000000)
-            throw new IOException("The selected sound is unavailable.");
+            throw new ActionableError("The selected sound is unavailable.");
 
         using (var reader = new AudioFileReader(path))
         {
@@ -103,10 +134,10 @@ sealed partial class ReplayShelf
         try { clipSound = CreateSound(settings.SoundPath, settings.ClipSoundVolume); }
         catch (Exception error)
         {
-            ReportFailure("Clip sound unavailable", error.Message);
+            ReportFailure("Clip sound unavailable", error);
             if (!String.IsNullOrEmpty(settings.SoundPath))
                 try { clipSound = CreateSound(null, settings.ClipSoundVolume); }
-                catch (Exception fallbackError) { ReportFailure("Default sound unavailable", fallbackError.Message); }
+                catch (Exception fallbackError) { ReportFailure("Default sound unavailable", fallbackError); }
         }
     }
 
@@ -114,19 +145,56 @@ sealed partial class ReplayShelf
     {
         if (smokeMode || clipSound == null) return;
         try { clipSound.Play(); }
-        catch (Exception error) { ReportFailure("Clip sound failed", error.Message); }
+        catch (Exception error) { ReportFailure("Clip sound failed", error); }
     }
 
-    void ReportFailure(string title, string detail)
+    string ExplainFailure(string title, Exception error)
     {
-        if (IsDisposed) return;
-        string message = String.IsNullOrWhiteSpace(detail) ? title : detail.Trim();
-        SetStatus(message);
-        RecordDiagnosticFailure(title, detail);
-        if (smokeMode || !tray.Visible) return;
+        RecordDiagnosticFailure(title, error.Message);
+        string message = DescribeFailure(title, error);
+        if (!smokeMode && !IsDisposed && tray.Visible)
+        {
+            string banner = message.Length > 245 ? message.Substring(0, 242) + "." : message;
+            ShowWindowsNotification(title, banner);
+        }
+        return message;
+    }
 
-        // The shell owns placement, Focus Assist and full-screen suppression.
-        string banner = message.Length > 245 ? message.Substring(0, 242) + "…" : message;
-        tray.ShowBalloonTip(4000, AppName + " · " + title, banner, ToolTipIcon.Warning);
+    static string DescribeFailure(string title, Exception error)
+    {
+        var known = error as ActionableError;
+        if (known != null) return known.Message;
+        switch (ClassifyError(error.Message))
+        {
+            case "Disk full": return title + ". Free up disk space and try again.";
+            case "Access denied": return title + ". Check the file or folder permissions.";
+            case "File locked": return title + ". Close any app using the file and try again.";
+            case "File missing": return title + ". Check that the required file still exists.";
+            case "Encoder unavailable": return title + ". Choose another encoder in Video settings.";
+            case "Capture source unavailable": return title + ". Make sure the capture window is open and visible.";
+            case "Buffer not ready": return title + ". Wait for the replay buffer to collect footage.";
+            case "Name already exists": return title + ". Choose a different name.";
+            case "Unsupported media": return title + ". Try a supported media format.";
+            case "Audio device unavailable": return title + ". Check the selected device in Audio settings and try again.";
+            case "Timeout": return title + ". The operation took too long. Try again.";
+            case "Invalid input": return title + ". Check the selected options and try again.";
+            default: return title + ". Try again. If it keeps happening, check the diagnostic report.";
+        }
+    }
+
+    // Only app-written explanations should use this type.
+    sealed class ActionableError : System.IO.IOException
+    {
+        public ActionableError(string message) : base(message) { }
+    }
+
+    void ReportFailure(string title, Exception error)
+    {
+        if (!IsDisposed) SetStatus(ExplainFailure(title, error));
+    }
+
+    void ReportActionableFailure(string title, string message)
+    {
+        ReportFailure(title, new ActionableError(message));
     }
 }

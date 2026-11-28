@@ -23,6 +23,12 @@ public sealed class VideoPreferences
     public string Preset = "Balanced";
     public int Keyframes = 2;
 
+    internal object[] Values()
+    {
+        return new object[] { Experienced, Idgaf, SimplePreset, Encoder, Codec, Width, Height,
+            Fps, Bitrate, ConstantQuality, Rate, Preset, Keyframes };
+    }
+
     public VideoPreferences Copy() { return (VideoPreferences)MemberwiseClone(); }
 }
 
@@ -145,9 +151,9 @@ sealed partial class ReplayShelf
             bool custom = video.Experienced;
             Encoder = available.FirstOrDefault(item => custom && item.Id == video.Encoder)
                 ?? (custom && video.Encoder != "auto" ? null : available.FirstOrDefault(item => item.Codecs.Contains(custom ? video.Codec : "h264")));
-            if (Encoder == null) throw new IOException("The selected encoder is unavailable. Open Video settings and choose another encoder.");
+            if (Encoder == null) throw new ActionableError("The selected encoder is unavailable. Open Video settings and choose another encoder.");
             string codec = custom ? video.Codec : "h264";
-            if (!Encoder.Codecs.Contains(codec)) throw new IOException("The selected encoder cannot encode this codec. Open Video settings.");
+            if (!Encoder.Codecs.Contains(codec)) throw new ActionableError("The selected encoder cannot encode this codec. Open Video settings.");
             var display = Screen.AllScreens[Math.Min(settings.Display - 1, Screen.AllScreens.Length - 1)];
             var monitor = display.Bounds;
             var canvas = CaptureDisplaySize(display);
@@ -180,7 +186,7 @@ sealed partial class ReplayShelf
         }
     }
 
-    static string ClipSizeEstimate(CaptureVideo video, int seconds, bool audio, out string detail)
+    static string ClipSizeEstimate(CaptureVideo video, int seconds, bool audio, bool exactBytes)
     {
         double sound = audio ? 0.192 : 0;
         const double overhead = 1.01;
@@ -188,25 +194,16 @@ sealed partial class ReplayShelf
         if (video.Rate != "Constant quality")
         {
             ulong bytes = (ulong)Math.Round((video.Bitrate + sound) * multiplier);
-            detail = "About " + ExactStorageSize(bytes);
             return String.Format("Estimated size · {0} per {1} clip at {2} Mbps. Actual size varies.",
-                FormatStorageSize(bytes), DurationLabel(seconds), video.Bitrate);
+                FormatStorageSize(bytes, exactBytes), VideoTimestamp(seconds), video.Bitrate);
         }
 
         double center = 18 * (video.Width * (double)video.Height / (1920 * 1080)) * (video.Fps / 60.0) *
             Math.Pow(2, (23 - video.Quality) / 6.0);
         ulong low = (ulong)Math.Round((Math.Max(0.25, center / 2) + sound) * multiplier);
         ulong high = (ulong)Math.Round((Math.Max(0.75, center * 2) + sound) * multiplier);
-        detail = "About " + ExactStorageSize(low) + " to " + ExactStorageSize(high);
         return String.Format("Estimated size · {0}–{1} per {2} clip. Motion and detail can change it substantially.",
-            FormatStorageSize(low), FormatStorageSize(high), DurationLabel(seconds));
-    }
-
-    static string DurationLabel(int seconds)
-    {
-        if (seconds < 60) return seconds + " s";
-        int remainder = seconds % 60;
-        return (seconds / 60) + " min" + (remainder == 0 ? "" : " " + remainder + " s");
+            FormatStorageSize(low, exactBytes), FormatStorageSize(high, exactBytes), VideoTimestamp(seconds));
     }
 
     static VideoPreferences LegacyVideo(ShelfSettings current)
@@ -221,7 +218,7 @@ sealed partial class ReplayShelf
     static NumericUpDown VideoNumber(int value, int minimum, int maximum, int increment = 1)
     {
         return new NumericUpDown { Minimum = minimum, Maximum = maximum, Increment = increment,
-            Value = Math.Max(minimum, Math.Min(maximum, value)), Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 2) };
+            Value = Math.Max(minimum, Math.Min(maximum, value)), Dock = DockStyle.Fill, MaximumSize = new Size(100, 0), Margin = new Padding(0, 5, 0, 2) };
     }
 
     Form PreferencesWindow(string title, Size size)
@@ -237,9 +234,9 @@ sealed partial class ReplayShelf
     {
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(9, 5, 9, 2),
             FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-        save = new Button();
+        save = new SmoothButton();
         StyleButton(save, saveLabel, 133);
-        var cancel = new Button { DialogResult = DialogResult.Cancel };
+        var cancel = new SmoothButton { DialogResult = DialogResult.Cancel };
         StyleButton(cancel, cancelLabel, 90);
         bar.Controls.Add(save);
         bar.Controls.Add(cancel);
@@ -256,33 +253,27 @@ sealed partial class ReplayShelf
         return bar;
     }
 
-    bool ShowAbout(Form owner, bool enabled)
+    void ShowAbout(Form owner)
     {
-        using (var dialog = PreferencesWindow("About " + AppName, new Size(510, 235)))
+        using (var dialog = PreferencesWindow("About " + AppName, new Size(510, 180)))
         {
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(19), ColumnCount = 1, RowCount = 4 };
+            var body = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(19), ColumnCount = 1, RowCount = 2 };
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             body.Controls.Add(new Label { Text = AppName + "  ·  Build " + BuildNumber, Font = new Font(Font, FontStyle.Bold), Dock = DockStyle.Fill });
-            var toggle = Check("Enable IDGAF mode", enabled);
-            body.RowStyles.Insert(1, new RowStyle(SizeType.Absolute, 48));
             body.Controls.Add(new Label { Text = "Created by yarticann with ChatGPT. Built with AI assistance.",
                 Dock = DockStyle.Fill, ForeColor = Ink });
-            body.Controls.Add(toggle);
-            body.Controls.Add(new Label { Text = "Shows rate control, encoder preset, and keyframe interval in Experienced mode.", Dock = DockStyle.Fill, ForeColor = Muted });
             dialog.Controls.Add(body);
-            Button save;
-            var footer = DialogFooter(dialog, "Apply", out save);
-            var diagnostics = new Button();
-            StyleButton(diagnostics, "Error log…", 110);
+            Button diagnostics;
+            var footer = DialogFooter(dialog, "Error log…", out diagnostics, "Close");
+            footer.Controls.SetChildIndex((Control)dialog.CancelButton, 0);
+            dialog.AcceptButton = dialog.CancelButton;
             diagnostics.Click += delegate { ShowDiagnosticLog(dialog); };
-            footer.Controls.Add(diagnostics);
-            save.DialogResult = DialogResult.OK;
-            return dialog.ShowDialog(owner) == DialogResult.OK ? toggle.Checked : enabled;
+            ShowAnimatedDialog(dialog, owner);
         }
     }
 
-    VideoPreferences ShowVideo(Form owner, VideoPreferences video, VideoEncoder[] available, int monitor, int seconds, bool audio)
+    VideoPreferences ShowVideo(Form owner, VideoPreferences video, VideoEncoder[] available, int monitor, int seconds, bool audio, bool exactBytes)
     {
         using (var dialog = PreferencesWindow("Video settings", new Size(610, 494)))
         using (var estimateDetails = new ToolTip())
@@ -302,7 +293,7 @@ sealed partial class ReplayShelf
             var bounds = CaptureDisplaySize(Screen.AllScreens[Math.Min(monitor - 1, Screen.AllScreens.Length - 1)]);
             var width = VideoNumber(video.Width > 0 ? video.Width : bounds.Width, 320, 7680, 2);
             var height = VideoNumber(video.Height > 0 ? video.Height : bounds.Height, 240, 4320, 2);
-            var resolution = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3 };
+            var resolution = new TableLayoutPanel { Dock = DockStyle.Fill, MaximumSize = new Size(225, 0), ColumnCount = 3 };
             resolution.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             resolution.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
             resolution.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -334,7 +325,7 @@ sealed partial class ReplayShelf
             SettingsRow(body, "Rate control", rate);
             SettingsRow(body, "Encoder preset", preset);
             SettingsRow(body, "Keyframe interval (s)", keyframes);
-            var estimate = new Label { BackColor = Surface, ForeColor = Ink, Dock = DockStyle.Fill,
+            var estimate = new Label { BackColor = Surface, ForeColor = SurfaceInk, Dock = DockStyle.Fill,
                 Padding = new Padding(9, 0, 9, 0), TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "Estimated clip size" };
             SettingsRow(body, "", estimate, 51);
             var qualityLabel = (Label)body.GetControlFromPosition(0, 8);
@@ -354,10 +345,9 @@ sealed partial class ReplayShelf
             };
             Action updateEstimate = delegate
             {
-                string detail = null;
-                try { estimate.Text = ClipSizeEstimate(new CaptureVideo(new ShelfSettings { Display = monitor, Video = draft() }, available), seconds, audio, out detail); }
+                try { estimate.Text = ClipSizeEstimate(new CaptureVideo(new ShelfSettings { Display = monitor, Video = draft() }, available), seconds, audio, exactBytes); }
                 catch (IOException) { estimate.Text = "Estimated size unavailable for this encoder."; }
-                estimateDetails.SetToolTip(estimate, detail);
+                estimateDetails.SetToolTip(estimate, estimate.Text);
             };
 
             Action update = delegate
@@ -415,7 +405,15 @@ sealed partial class ReplayShelf
             rate.SelectedIndexChanged += delegate { update(); };
             Button save;
             DialogFooter(dialog, "Apply", out save);
-            save.Enabled = available.Length != 0;
+            var initialValues = draft().Values();
+            Action updateApply = () => save.Enabled = available.Length != 0 && !draft().Values().SequenceEqual(initialValues) &&
+                (mode.SelectedIndex != 1 || native.Checked || (width.Value % 2 == 0 && height.Value % 2 == 0));
+            foreach (var choice in new[] { mode, simple, encoder, codec, rate, preset })
+                choice.SelectedIndexChanged += delegate { updateApply(); };
+            foreach (var setting in new[] { fps, width, height, bitrate, qp, keyframes })
+                setting.ValueChanged += delegate { updateApply(); };
+            native.CheckedChanged += delegate { updateApply(); };
+            updateApply();
             save.Click += delegate
             {
                 if (mode.SelectedIndex == 1 && !native.Checked && ((int)width.Value % 2 != 0 || (int)height.Value % 2 != 0))
@@ -426,7 +424,7 @@ sealed partial class ReplayShelf
                 dialog.DialogResult = DialogResult.OK;
             };
             update();
-            return dialog.ShowDialog(owner) == DialogResult.OK ? draft() : video;
+            return ShowAnimatedDialog(dialog, owner) == DialogResult.OK ? draft() : video;
         }
     }
 }

@@ -25,11 +25,8 @@ sealed partial class ReplayShelf
             var usage = await Task.Run(() => ClipStorageBar.Read(folder));
             if (!IsDisposed && folder == Clips)
             {
-                storageBar.UpdateUsage(usage);
-                storageDetails.SetToolTip(storageBar, usage == null ? null :
-                    "Clips: " + ExactStorageSize(usage.Clips) + Environment.NewLine +
-                    "Other: " + ExactStorageSize(usage.Other) + Environment.NewLine +
-                    "Free: " + ExactStorageSize(usage.Free));
+                storageBar.CurrentUsage = usage;
+                ApplyStorageDisplay();
             }
         }
         finally { storageReading = false; }
@@ -38,8 +35,24 @@ sealed partial class ReplayShelf
     static readonly string[] StorageUnits = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
     readonly ToolTip storageDetails = new ToolTip();
 
-    static string FormatStorageSize(ulong bytes)
+    void ApplyStorageDisplay()
     {
+        var usage = storageBar.CurrentUsage;
+        storageBar.UpdateDisplay(settings.MaxPrecision && settings.StorageExactBytes);
+        storageDetails.SetToolTip(storageBar, usage == null ? null :
+            "Clips: " + DisplayStorageSize(usage.Clips) + Environment.NewLine +
+            "Other: " + DisplayStorageSize(usage.Other) + Environment.NewLine +
+            "Free: " + DisplayStorageSize(usage.Free));
+    }
+
+    string DisplayStorageSize(ulong bytes)
+    {
+        return FormatStorageSize(bytes, settings.MaxPrecision && settings.StorageExactBytes);
+    }
+
+    static string FormatStorageSize(ulong bytes, bool exact)
+    {
+        if (exact) return bytes.ToString("N0") + " bytes";
         decimal value = bytes;
         int unit = 0;
         while (unit < StorageUnits.Length - 1 && value >= 1000)
@@ -56,16 +69,17 @@ sealed partial class ReplayShelf
         return value.ToString("0.#") + " " + StorageUnits[unit];
     }
 
-    static string ExactStorageSize(ulong bytes) { return bytes.ToString("N0") + " bytes"; }
-
     sealed class ClipStorageBar : Control
     {
-        static readonly Color ClipsColor = Color.FromArgb(157, 85, 245);
-        static readonly Color OtherColor = Color.FromArgb(105, 84, 134);
-        static readonly Color FreeColor = Color.FromArgb(57, 43, 76);
-        Usage usage;
+        static Color ClipsColor { get { return Blend(Surface, SurfaceInk, 0.47); } }
+        static Color OtherColor { get { return Blend(Surface, SurfaceInk, 0.23); } }
+        static Color FreeColor { get { return Blend(Surface, SurfaceInk, 0.09); } }
+        public Usage CurrentUsage { get; set; }
+        bool exactBytes;
         public ClipStorageBar()
         {
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             DoubleBuffered = true;
             ResizeRedraw = true;
             AccessibleName = "Clip drive storage";
@@ -107,11 +121,12 @@ sealed partial class ReplayShelf
             catch (ArgumentException) { return null; }
         }
 
-        public void UpdateUsage(Usage value)
+        public void UpdateDisplay(bool exact)
         {
-            usage = value;
+            exactBytes = exact;
+            var value = CurrentUsage;
             AccessibleDescription = value == null ? "Clip drive storage unavailable" :
-                value.Drive + " · Clips " + FormatStorageSize(value.Clips) + ", Other " + FormatStorageSize(value.Other) + ", Free " + FormatStorageSize(value.Free);
+                value.Drive + " · Clips " + FormatStorageSize(value.Clips, exactBytes) + ", Other " + FormatStorageSize(value.Other, exactBytes) + ", Free " + FormatStorageSize(value.Free, exactBytes);
             Invalidate();
         }
 
@@ -124,24 +139,39 @@ sealed partial class ReplayShelf
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            int width = ClientSize.Width;
-            if (width <= 0) return;
+            const int inset = 10;
+            int width = ClientSize.Width - 2 * inset;
+            if (width < 8 || ClientSize.Height < 35) return;
             var g = e.Graphics;
-            var value = usage;
+            var value = CurrentUsage;
+            Color panel = Blend(BackColorForStorage, ForeColor, 0.055);
+            using (var shape = RoundedButtonPath(ClientSize.Width - 2, ClientSize.Height - 2, 1))
+            using (var fill = new SolidBrush(panel))
+            using (var border = new Pen(Blend(panel, ForeColor, 0.20)))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.FillPath(fill, shape);
+                g.DrawPath(border, shape);
+            }
+
             TextAt(g, value == null ? "Clip drive storage unavailable" : "Clip drive " + value.Drive,
-                Font, new Rectangle(0, 2, width, 21), Ink, TextFormatFlags.Right);
+                Font, new Rectangle(inset, 3, width, 21), ForeColor, TextFormatFlags.Left);
             if (value == null) return;
 
             int clipEnd = (int)Math.Round(width * (double)value.Clips / value.Total);
             int usedEnd = (int)Math.Round(width * (double)(value.Clips + value.Other) / value.Total);
-            DrawSegment(g, ClipsColor, 0, clipEnd);
-            DrawSegment(g, OtherColor, clipEnd, usedEnd - clipEnd);
-            DrawSegment(g, FreeColor, usedEnd, width - usedEnd);
+            DrawSegment(g, ClipsColor, inset, clipEnd);
+            DrawSegment(g, OtherColor, inset + clipEnd, usedEnd - clipEnd);
+            DrawSegment(g, FreeColor, inset + usedEnd, width - usedEnd);
+            using (var outline = new Pen(Blend(panel, ForeColor, 0.28)))
+                g.DrawRectangle(outline, inset, 25, width - 1, 7);
 
-            Legend(g, "Clips", value.Clips, ClipsColor, 0, width / 3);
-            Legend(g, "Other", value.Other, OtherColor, width / 3, width / 3);
-            Legend(g, "Free", value.Free, FreeColor, 2 * (width / 3), width - 2 * (width / 3));
+            Legend(g, "Clips", value.Clips, ClipsColor, inset, width / 3);
+            Legend(g, "Other", value.Other, OtherColor, inset + width / 3, width / 3);
+            Legend(g, "Free", value.Free, FreeColor, inset + 2 * (width / 3), width - 2 * (width / 3));
         }
+
+        public Color BackColorForStorage { get; set; }
 
         static void DrawSegment(Graphics graphics, Color color, int x, int width)
         {
@@ -152,8 +182,10 @@ sealed partial class ReplayShelf
         void Legend(Graphics graphics, string label, ulong bytes, Color color, int left, int width)
         {
             using (var brush = new SolidBrush(color)) graphics.FillRectangle(brush, left, 45, 7, 7);
-            TextAt(graphics, label + " " + FormatStorageSize(bytes), Font, new Rectangle(left + 11, 39, Math.Max(0, width - 13), 21),
-                Muted, TextFormatFlags.Left);
+            using (var pen = new Pen(Blend(BackColorForStorage, ForeColor, 0.45)))
+                graphics.DrawRectangle(pen, left, 45, 6, 6);
+            TextAt(graphics, label + " " + FormatStorageSize(bytes, exactBytes), Font, new Rectangle(left + 11, 39, Math.Max(0, width - 13), 21),
+                ForeColor, TextFormatFlags.Left);
         }
     }
 }

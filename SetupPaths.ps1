@@ -43,7 +43,7 @@ function Resolve-ClippingsInstallPath([string]$value) {
     $path = [IO.Path]::GetFullPath($value)
     if ((Test-Path -LiteralPath $path -PathType Leaf) -or
         (Test-Path -LiteralPath (Join-Path $path 'portable.mode') -PathType Leaf)) {
-        throw 'Choose a folder that is not a file or a Clippings portable installation.'
+        throw 'Choose a folder that is not a file or a clippings portable installation.'
     }
     return $path
 }

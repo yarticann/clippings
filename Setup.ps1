@@ -36,7 +36,8 @@ if (!$ffFolder) {
     $wingetExit = $LASTEXITCODE
     $ffFolder = Find-FfmpegFolder
     if (!$ffFolder) {
-        throw "Setup could not find ffmpeg.exe, ffprobe.exe, and ffplay.exe in one folder after running WinGet (exit code $wingetExit). Install the full Gyan.FFmpeg package and run Setup again."
+        Write-Verbose "Windows Package Manager returned exit code $wingetExit while installing FFmpeg."
+        throw "Setup could not find the required FFmpeg tools. Install the full Gyan FFmpeg package and run Setup again."
     }
 }
 
@@ -55,7 +56,7 @@ try {
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $candidate = Join-Path $install 'clippings.setup.exe'
-$references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:Microsoft.VisualBasic.dll', '/reference:System.Management.dll', "/reference:$install\NAudio.dll")
+$references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:Microsoft.VisualBasic.dll', '/reference:System.Management.dll', '/reference:System.Web.Extensions.dll', "/reference:$install\NAudio.dll")
 & $compiler "/win32icon:$PSScriptRoot\clippings.ico" /nologo /target:winexe /platform:x64 /optimize+ "/out:$candidate" @references (Join-Path $PSScriptRoot 'ReplayShelf.cs') (Join-Path $PSScriptRoot 'Settings.cs') (Join-Path $PSScriptRoot 'VideoSettings.cs') (Join-Path $PSScriptRoot 'ClipActions.cs') (Join-Path $PSScriptRoot 'Feedback.cs') (Join-Path $PSScriptRoot 'DisplaySize.cs') (Join-Path $PSScriptRoot 'Onboarding.cs') (Join-Path $PSScriptRoot 'ClipStorage.cs') (Join-Path $PSScriptRoot 'Diagnostics.cs') (Join-Path $PSScriptRoot 'DialogLayout.cs')
 if ($LASTEXITCODE -ne 0) { throw 'clippings compilation failed.' }
 if (Test-Path $exe) { [IO.File]::Replace($candidate,$exe,(Join-Path $install 'clippings.previous.exe')) }

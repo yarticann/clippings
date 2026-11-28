@@ -10,7 +10,7 @@ if (!$NAudioPath) {
     $NAudioPath = Join-Path (Get-ClippingsInstallPath) 'NAudio.dll'
 }
 $diagnostics = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Diagnostics.cs') -Raw
-$release = [regex]::Match($diagnostics, 'AssemblyInformationalVersion\("(?<version>v\d+\.\d{2})"\)')
+$release = [regex]::Match($diagnostics, 'AssemblyInformationalVersion\("(?<version>v\d+\.\d{2}(?:\.\d+)?)"\)')
 if (!$release.Success) { throw 'Could not read the release version from Diagnostics.cs.' }
 $bundleName = 'clippings ' + $release.Groups['version'].Value
 if (!$ZipPath) { $ZipPath = Join-Path (Get-Location).Path ($bundleName + '.zip') }
@@ -57,7 +57,7 @@ try {
 
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $sources = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Select-Object -ExpandProperty FullName
-    & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$PSScriptRoot\clippings.ico" "/out:$bundle\clippings.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Microsoft.VisualBasic.dll /reference:System.Management.dll "/reference:$bundle\NAudio.dll" @sources
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$PSScriptRoot\clippings.ico" "/out:$bundle\clippings.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Microsoft.VisualBasic.dll /reference:System.Management.dll /reference:System.Web.Extensions.dll "/reference:$bundle\NAudio.dll" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Portable build failed.' }
 
     tar.exe -a -cf $pending -C $staging $bundleName
