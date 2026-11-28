@@ -3,7 +3,7 @@
 ## v0.58 (published)
 
 - added the option to capture multiple playback devices at once with separate levels
-- added a fallback mic that automatically switches back to your primary mic when it reconnects
+- added a fallback mic that automatically switches back to your primary mic when it reconnects (most useful for those clipping VR)
 - added manage outputs and manage microphones with individual volume sliders, live meters and mic tests
 - updated the ui with rounded panels, matching buttons and side by side replay controls
 - added optional ui animations in appearance settings for smoother screen changes, dialogs and button hovering
