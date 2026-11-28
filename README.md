@@ -1,6 +1,6 @@
 <h1><img src="clippings-logo.png" alt="" width="100" height="100" align="absmiddle">&nbsp;&nbsp; clippings</h1>
 
-clippings is a no-bullshit, lightweight, and simple clipping software for windows 11. i wanted something that lets me clip my games without having to run a bunch of stuff in the background.
+clippings is a no-bullshit, lightweight, and simple clipping software for windows 11. i wanted something that lets me clip my games without having to run a bunch of extra stuff in the background.
 
 **notice: this project is vibecoded.** i wanted to test it out and make something simple but very useful. performance and reliability come first, so most of the extra stuff is optional.
 
