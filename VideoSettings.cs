@@ -302,7 +302,7 @@ sealed partial class ReplayShelf
             resolution.Controls.Add(width, 0, 0);
             resolution.Controls.Add(new Label { Text = "×", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter }, 1, 0);
             resolution.Controls.Add(height, 2, 0);
-            var fps = VideoNumber(video.Fps, 15, 120);
+            var fps = VideoNumber(video.Fps, 15, 144);
             var bitrate = VideoNumber(video.Bitrate, 2, 150);
             var qp = VideoNumber(video.ConstantQuality, 1, 51);
             string[] rateValues = { "CBR", "VBR", "Constant quality" };
