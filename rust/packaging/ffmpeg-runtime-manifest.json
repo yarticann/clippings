@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "shared_sdk": "FFmpeg 9.0.2, validated shared LGPL build",
+  "helper": "FFmpeg 9.0.2 static LGPL CLI, h264_mf software fallback",
+  "windows_provided": [
+    "Media Foundation (mfplat.dll)",
+    "D3D11.dll",
+    "Windows system DLLs",
+    "NVIDIA driver NVENC runtime when available"
+  ],
+  "corresponding_source_sha256": "5A7FD30DD01136BA1F9F0A4FA6174D294FC9387C07B46EA4FD7E86448216F174",
+  "runtime": [
+    {
+      "name": "avcodec-63.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "05839ECBF3A7EF8DC29878DD39DBA5E6349F7EF0DCBCDCBE4F5D1E18B1325BA7"
+    },
+    {
+      "name": "avdevice-63.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "5BFC8FBAA964AA48CFE7211F375168EC8A5C14E65312C0342C0F9351A42F4221"
+    },
+    {
+      "name": "avfilter-12.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "120F9225BAC1661176C25ACEF2DEF6F52617082EF8762CB95834917E89EEC1F1"
+    },
+    {
+      "name": "avformat-63.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "9A0540A85A7827ABD943993104C105ED9EEEF80391D0E50F18FB219A8F1B779E"
+    },
+    {
+      "name": "avutil-61.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "21E3724EA57084996D17E5EDA26B6F152C7E4D2CCA1AE84DC28A2A6D30998E8E"
+    },
+    {
+      "name": "swresample-7.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "7CEF4D478AF0C2AAB67645E97C0B1E6FC63555753E6337CE64F2DF5099A82BE4"
+    },
+    {
+      "name": "swscale-10.dll",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "DAFF4DBDDBBD4FDB6F1B4AFA9D128A80FB06654E7F323CC1B797807CF4870461"
+    },
+    {
+      "name": "ffmpeg.exe",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "D67730D059A7F26C18896FAC75DF930350542B3EE8094F61B0AAD09C45B03676"
+    },
+    {
+      "name": "ffprobe.exe",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "0F3AF60EC1AE1839D6036E79762590007E36837D397C2745D80CEAF8679DFAB4"
+    },
+    {
+      "name": "ffplay.exe",
+      "source": "validated-shared-sdk",
+      "license": "LGPL-2.1-or-later; SDL2 dependency",
+      "sha256": "42820F87A34C3938CFC8221782B6653C3B8DF5A9DBD0737150E9873EA7C520DC"
+    },
+    {
+      "name": "SDL2.dll",
+      "source": "validated-shared-sdk",
+      "license": "Zlib",
+      "sha256": "B37740A72A7A9706216DF9F0134894BB7A850B356FD149398C67D874CBCFACB4"
+    },
+    {
+      "name": "ffmpeg-mf.exe",
+      "source": "mf-helper",
+      "license": "LGPL-2.1-or-later",
+      "sha256": "8B4C785B639B14CEB95841CE9CF49C0B48CC767A8F0735609CA23C4F0A38C153"
+    },
+    {
+      "name": "vcruntime140.dll",
+      "source": "msvc-runtime",
+      "license": "Microsoft Visual Studio redistribution terms",
+      "sha256": "D5E4D9A3E835FA679450145D6A7D94E36573A509317111904D9B3712C30D9066"
+    }
+  ]
+}

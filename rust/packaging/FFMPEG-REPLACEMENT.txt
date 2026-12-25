@@ -1,0 +1,16 @@
+clippings 1.0.0 — FFmpeg source and replacement
+
+FFmpeg 9.0.2 is distributed under LGPL 2.1 or later. See
+notices/COPYING.LGPLv2.1, notices/LICENSE.md and THIRD-PARTY-NOTICES.md.
+FFmpeg-corresponding-source.zip contains the corresponding source, build
+scripts, configuration and upstream notices for the shared libraries and
+the separate ffmpeg-mf.exe helper. See the archive's build materials.
+
+The application uses the adjacent FFmpeg DLLs. To use a modified compatible
+build, close clippings, keep a backup of the original DLLs, and replace the
+corresponding DLLs beside clippings.exe with ABI-compatible builds. Restore
+the originals if the replacement is incompatible. The source archive also
+contains the separate helper's build script for rebuilding that executable.
+The LGPL permits modification of the covered components and reverse
+engineering for debugging those modifications as provided by its terms.
+No restriction in this notice limits rights granted by the applicable licenses.

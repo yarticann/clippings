@@ -1,0 +1,20 @@
+# Generated build outputs and local data
+**/target/
+**/target-*/
+**/bin/
+**/obj/
+/.migration-build/
+**/Clips/
+**/data/
+*.pdb
+*.obj
+*.lib
+*.dll
+*.exe
+*.log
+.env
+.env.*
+*.pem
+*.key
+# Local Rust environment overrides
+/rust/.cargo/config.local.toml
