@@ -12,9 +12,8 @@
 - A supported NVIDIA GPU and driver for live NVENC capture.
 
 Obtain or build the matching SDK and helper using the corresponding-source
-build instructions supplied with the reviewed FFmpeg distribution. Do not
-substitute an unreviewed GPL build. The SDK and helper are external build
-inputs and are not checked into this repository.
+build instructions supplied with the FFmpeg distribution. The SDK and helper
+are external build inputs and are not checked into this repository.
 
 ## Build
 
@@ -30,7 +29,7 @@ PowerShell before building.
 
 The SDK must contain the runtime files under bin/, including the matching
 vcruntime140.dll for x64 staging. The build script stages the runtime beside
-the executable. The SDK and helper must match the reviewed manifest before
+the executable. The SDK and helper must match the runtime manifest before
 packaging. Build-Release.ps1 also requires Inno Setup (ISCC.exe on PATH or
 an explicit -Iscc path) and a matching corresponding-source archive.
 

@@ -17,13 +17,10 @@ included. Windows supplies Media Foundation, D3D11 and system DLLs. The separate
 software H.264 helper requests the Windows software encoder.
 
 vcruntime140.dll is subject to Microsoft Visual Studio redistribution terms.
-Confirm the distributor's license and the applicable REDIST list before
-shipping. See Microsoft's redistribution documentation at
+Microsoft's redistribution documentation is at
 https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
 
-FFmpeg's licensing checklist is available at https://ffmpeg.org/legal.html .
-H.264 and AAC patent obligations require independent review for the intended
-markets. This notice does not establish legal compliance.
+FFmpeg licensing information is available at https://ffmpeg.org/legal.html .
 
 ## SeaHash 4.1.0
 
