@@ -38,7 +38,7 @@ pub struct HotkeyManager {
 impl HotkeyManager {
     pub fn start(
         settings: HotkeySettings,
-        events: UnboundedSender<HotkeyEvent>,
+        events: UnboundedSender<crate::runtime_health::Command<HotkeyEvent>>,
     ) -> Result<Self, String> {
         if let Some((left, right)) = settings.conflict() {
             return Err(format!("{} conflicts with {}", left.label(), right.label()));
@@ -54,7 +54,9 @@ impl HotkeyManager {
         let thread = thread::Builder::new()
             .name("clippings-global-hotkeys".into())
             .spawn(move || {
+                let mut health = crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Hotkeys);
                 let thread_id = unsafe { GetCurrentThreadId() };
+                crate::runtime_health::hotkey_thread(thread_id);
                 let mut message = MSG::default();
                 unsafe {
                     let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
@@ -63,19 +65,24 @@ impl HotkeyManager {
                 let initial_error = register_all(&current);
                 let _ = ready_tx.send(thread_id);
                 if let Some(error) = initial_error {
-                    let _ = events.unbounded_send(HotkeyEvent::Registration(error));
+                    let command = crate::runtime_health::command("hotkeys", HotkeyEvent::Registration(error));
+                    crate::runtime_health::dispatch(&events, "hotkeys", command);
                 }
                 loop {
                     let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
                     if result.0 <= 0 || message.message == WM_QUIT {
+                        if result.0 < 0 { health.fail("Hotkey GetMessageW failed"); }
                         break;
                     }
-                    if message.message == WM_HOTKEY {
+                    if message.message == crate::runtime_health::PING {
+                        crate::runtime_health::acknowledge_ping(crate::runtime_health::Loop::Hotkeys);
+                    } else if message.message == WM_HOTKEY {
                         if let Some((action, _)) = HOTKEY_IDS
                             .iter()
                             .find(|(_, id)| *id == message.wParam.0 as i32)
                         {
-                            let _ = events.unbounded_send(HotkeyEvent::Trigger(*action));
+                            let command = crate::runtime_health::command("hotkeys", HotkeyEvent::Trigger(*action));
+                            crate::runtime_health::dispatch(&events, "hotkeys", command);
                         }
                     } else if message.message == APPLY_BINDINGS_MESSAGE {
                         if let Ok(Command::Apply(bindings, reply)) = command_rx.try_recv() {
@@ -95,6 +102,7 @@ impl HotkeyManager {
                         }
                     }
                 }
+                crate::runtime_health::hotkey_thread(0);
                 unregister_all();
             })
             .map_err(|error| format!("Could not start Windows hotkey thread: {error}"))?;

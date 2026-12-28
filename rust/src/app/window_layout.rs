@@ -2,7 +2,7 @@
 pub(super) const RAIL: f32 = 68.0;
 pub(super) const SIDEBAR: f32 = 226.0;
 pub(super) const SCROLLBAR: f32 = 12.0;
-const SIDEBAR_THRESHOLD: f32 = 1000.0;
+const SIDEBAR_THRESHOLD: f32 = 1240.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WindowLayout {
@@ -27,9 +27,14 @@ impl WindowLayout {
     }
 
     pub fn card_width(self) -> f32 {
-        let available = (self.content_width - 48.0).max(1.0);
-        let columns = ((available + 12.0) / (310.0 + 12.0)).floor().max(1.0);
-        ((available - (columns - 1.0) * 12.0) / columns).max(1.0)
+        const CARD_MIN_WIDTH: f32 = 280.0;
+        const CARD_GAP: f32 = 12.0;
+        const PAGE_HORIZONTAL_PADDING: f32 = 48.0;
+        let available = (self.content_width - PAGE_HORIZONTAL_PADDING).max(1.0);
+        let columns = ((available + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP))
+            .floor()
+            .max(1.0);
+        ((available - (columns - 1.0) * CARD_GAP) / columns).max(1.0)
     }
 }
 
@@ -38,19 +43,23 @@ mod tests {
     use super::*;
     #[test]
     fn maximize_restore_and_repeated_resize_use_current_client_size() {
-        let normal = WindowLayout::for_client(1200.0);
+        let normal = WindowLayout::for_client(1400.0);
         let maximized = WindowLayout::for_client(1920.0);
         assert!(normal.show_sidebar && maximized.show_sidebar);
-        assert_eq!(maximized.content_width - normal.content_width, 720.0);
+        assert_eq!(maximized.content_width - normal.content_width, 520.0);
         assert_eq!(
-            WindowLayout::for_client(1200.0).content_width,
+            WindowLayout::for_client(1400.0).content_width,
             normal.content_width
         );
-        for width in [800.0, 999.0, 1000.0, 1366.0, 1920.0, 800.0] {
+        for width in [800.0, 999.0, 1000.0, 1217.0, 1240.0, 1366.0, 1920.0, 800.0] {
             let layout = WindowLayout::for_client(width);
             assert!(layout.content_width > 0.0);
             assert_eq!(layout.show_sidebar, width >= SIDEBAR_THRESHOLD);
             assert!(layout.card_width() <= layout.content_width);
         }
+        let before_sidebar = WindowLayout::for_client(1217.0);
+        let after_sidebar = WindowLayout::for_client(1240.0);
+        assert!(before_sidebar.card_width() >= 280.0);
+        assert!(after_sidebar.card_width() >= 280.0);
     }
 }

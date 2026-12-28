@@ -65,7 +65,7 @@ fn tray_click_action(message: u32) -> Option<TrayAction> {
 }
 
 struct TrayContext {
-    events: UnboundedSender<TrayAction>,
+    events: UnboundedSender<crate::runtime_health::Command<TrayAction>>,
     capturing: AtomicBool,
     theme: ThemeState,
     popup: AtomicIsize,
@@ -78,7 +78,10 @@ pub struct TrayManager {
 }
 
 impl TrayManager {
-    pub fn start(events: UnboundedSender<TrayAction>, theme: ThemeMode) -> Result<Self, String> {
+    pub fn start(
+        events: UnboundedSender<crate::runtime_health::Command<TrayAction>>,
+        theme: ThemeMode,
+    ) -> Result<Self, String> {
         let context = Arc::new(TrayContext {
             events,
             capturing: AtomicBool::new(false),
@@ -90,14 +93,20 @@ impl TrayManager {
         let thread = thread::Builder::new()
             .name("clippings-system-tray".into())
             .spawn(move || {
+                let mut health =
+                    crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Tray);
                 let result = unsafe { initialize_tray(&thread_context) };
                 match result {
                     Ok((thread_id, window, icon, data, context_ptr)) => {
+                        crate::runtime_health::tray_window(window.0 as isize);
                         let _ = ready_tx.send(Ok(thread_id));
                         let mut message = MSG::default();
                         loop {
                             let got = unsafe { GetMessageW(&mut message, None, 0, 0) };
                             if got.0 <= 0 {
+                                if got.0 < 0 {
+                                    health.fail("Tray GetMessageW failed");
+                                }
                                 break;
                             }
                             unsafe {
@@ -105,6 +114,7 @@ impl TrayManager {
                                 let _ = DispatchMessageW(&message);
                             }
                         }
+                        crate::runtime_health::tray_window(0);
                         unsafe {
                             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
                             let _ = DestroyIcon(icon);
@@ -113,6 +123,7 @@ impl TrayManager {
                         }
                     }
                     Err(error) => {
+                        health.fail(&format!("Tray initialization: {error}"));
                         let _ = ready_tx.send(Err(error));
                     }
                 }
@@ -263,12 +274,18 @@ unsafe extern "system" fn tray_window_proc(
     if !pointer.is_null() {
         let context = unsafe { &*pointer };
         match message {
+            crate::runtime_health::PING => {
+                crate::runtime_health::acknowledge_ping(crate::runtime_health::Loop::Tray);
+                return windows::Win32::Foundation::LRESULT(0);
+            }
             WM_SETTINGCHANGE => {
                 if context.theme.update_system(ThemeMode::System.resolve()) {
                     crate::tray_menu::refresh(&context.popup);
-                    let _ = context
-                        .events
-                        .unbounded_send(TrayAction::SystemThemeChanged(context.theme.resolved()));
+                    let command = crate::runtime_health::command(
+                        "tray",
+                        TrayAction::SystemThemeChanged(context.theme.resolved()),
+                    );
+                    crate::runtime_health::dispatch(&context.events, "tray", command);
                 }
             }
             _ => {}
@@ -281,7 +298,8 @@ unsafe extern "system" fn tray_window_proc(
         }
         let context = unsafe { &*pointer };
         if let Some(action) = tray_click_action(lparam.0 as u32) {
-            let _ = context.events.unbounded_send(action);
+            let command = crate::runtime_health::command("tray", action);
+            crate::runtime_health::dispatch(&context.events, "tray", command);
             return windows::Win32::Foundation::LRESULT(0);
         }
         if lparam.0 as u32 == WM_RBUTTONUP {
@@ -316,7 +334,9 @@ unsafe fn show_tray_menu(window: HWND, context: &TrayContext) {
         _ => None,
     };
     if let Some(action) = action {
-        let _ = context.events.unbounded_send(action);
+        let command = crate::runtime_health::command("tray", action);
+        crate::runtime_health::trace(command.id, "tray", &format!("{action:?}"), "menu_returned");
+        crate::runtime_health::dispatch(&context.events, "tray", command);
     }
 }
 

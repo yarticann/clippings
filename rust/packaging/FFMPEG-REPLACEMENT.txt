@@ -1,4 +1,4 @@
-clippings 1.0.0 — FFmpeg source and replacement
+clippings 1.0.1 — FFmpeg source and replacement
 
 FFmpeg 9.0.2 is distributed under LGPL 2.1 or later. See
 notices/COPYING.LGPLv2.1, notices/LICENSE.md and THIRD-PARTY-NOTICES.md.

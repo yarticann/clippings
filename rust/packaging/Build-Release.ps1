@@ -52,12 +52,13 @@ Copy-Item -LiteralPath $projectLicense -Destination (Join-Path $docs 'CLIPPINGS-
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FFMPEG-REPLACEMENT.txt') -Destination $docs
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PORTABLE-README.txt') -Destination $docs
 Copy-Item -LiteralPath $CorrespondingSourceArchive -Destination (Join-Path $docs 'FFmpeg-corresponding-source.zip')
+Copy-Item -LiteralPath $CorrespondingSourceArchive -Destination (Join-Path $downloads 'clippings-1.0.1-ffmpeg-corresponding-source.zip')
 & $Iscc "/DPayloadDir=$payload" "/DOutputDir=$downloads" (Join-Path $PSScriptRoot 'clippings.iss')
 if ($LASTEXITCODE) { throw "Installer compilation failed: $LASTEXITCODE" }
-$portable = Join-Path $OutputDirectory 'clippings-1.0.0-portable'
+$portable = Join-Path $OutputDirectory 'clippings-1.0.1-portable'
 Copy-Item -LiteralPath $payload -Destination $portable -Recurse
 Set-Content -Encoding ascii (Join-Path $portable 'portable.mode') 'portable'
-Compress-Archive -Path $portable -DestinationPath (Join-Path $downloads 'clippings-1.0.0-portable.zip') -CompressionLevel Optimal
+Compress-Archive -Path $portable -DestinationPath (Join-Path $downloads 'clippings-1.0.1-portable.zip') -CompressionLevel Optimal
 Get-ChildItem $downloads -File | ForEach-Object {
     $hash = Get-FileHash $_.FullName -Algorithm SHA256
     "$($hash.Hash)  $($_.Name)"

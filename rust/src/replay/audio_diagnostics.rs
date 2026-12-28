@@ -4,6 +4,26 @@ const SAMPLE_RATE: i128 = 48_000;
 const HNS_PER_SECOND: i128 = 10_000_000;
 const ROLLING_PACKETS: usize = 64;
 
+/// Describes a WASAPI format without assuming the endpoint mix format is the
+/// format returned to an initialized shared-mode client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum SampleEncoding {
+    Float,
+    IntegerPcm,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct AudioFormat {
+    pub encoding: SampleEncoding,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub container_bits: u16,
+    pub valid_bits: u16,
+    pub block_align: u32,
+    pub channel_mask: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct PacketMetadata {
     pub device_frame_position: u64,
@@ -13,8 +33,79 @@ pub struct PacketMetadata {
     pub data_discontinuity: bool,
 }
 
+/// Aggregate stereo signal measurements. No samples are serialized.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SignalSummary {
+    pub samples: [u64; 2],
+    pub peak: [f32; 2],
+    pub rms: [f64; 2],
+    pub non_finite: [u64; 2],
+    pub over_full_scale: [u64; 2],
+    /// Largest adjacent-sample change per channel, including block boundaries.
+    pub max_step: [f32; 2],
+}
+
+#[derive(Debug, Default)]
+pub struct SignalMeter {
+    summary: SignalSummary,
+    energy: [f64; 2],
+    previous: [Option<f32>; 2],
+}
+
+impl SignalMeter {
+    pub fn observe(&mut self, samples: &[f32]) {
+        for (index, &sample) in samples.iter().enumerate() {
+            let channel = index % 2;
+            self.summary.samples[channel] += 1;
+            if !sample.is_finite() {
+                self.summary.non_finite[channel] += 1;
+                self.previous[channel] = None;
+                continue;
+            }
+            self.summary.peak[channel] = self.summary.peak[channel].max(sample.abs());
+            self.summary.over_full_scale[channel] += u64::from(sample.abs() > 1.0);
+            self.energy[channel] += f64::from(sample).powi(2);
+            if let Some(previous) = self.previous[channel] {
+                self.summary.max_step[channel] =
+                    self.summary.max_step[channel].max((sample - previous).abs());
+            }
+            self.previous[channel] = Some(sample);
+        }
+    }
+
+    pub fn snapshot(&self) -> SignalSummary {
+        let mut result = self.summary;
+        for channel in 0..2 {
+            let finite = result.samples[channel] - result.non_finite[channel];
+            if finite != 0 {
+                result.rms[channel] = (self.energy[channel] / finite as f64).sqrt();
+            }
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct MixSignalDiagnostics {
+    pub before_limiter: SignalSummary,
+    pub encoder_input: SignalSummary,
+    pub limited_windows: u64,
+    pub minimum_limiter_gain: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct CaptureDiagnostics {
+    /// The endpoint's shared engine format, when WASAPI reports it.
+    pub endpoint_mix_format: Option<AudioFormat>,
+    /// Format passed to a successfully initialized WASAPI client.
+    pub stream_format: Option<AudioFormat>,
+    pub stereo_signal: Option<SignalSummary>,
+    pub input_samples: u64,
+    pub input_peak: f32,
+    pub input_rms: f64,
+    pub samples_over_full_scale: u64,
+    pub non_finite_samples: u64,
+    pub malformed_packets: u64,
     pub last_packet: Option<PacketMetadata>,
     pub packets: u64,
     pub frames: u64,
@@ -54,8 +145,18 @@ pub fn summarize(streams: &[StreamAudioDiagnostics]) -> (CaptureDiagnostics, Lat
     let mut capture = CaptureDiagnostics::default();
     let mut late = LatePacketStats::default();
     let mut weighted_sum = 0u128;
+    let mut signal_energy = 0.0f64;
+    let mut finite_samples = 0u64;
     for stream in streams {
         let c = stream.capture;
+        capture.input_samples += c.input_samples;
+        capture.input_peak = capture.input_peak.max(c.input_peak);
+        capture.samples_over_full_scale += c.samples_over_full_scale;
+        capture.non_finite_samples += c.non_finite_samples;
+        capture.malformed_packets += c.malformed_packets;
+        let count = c.input_samples.saturating_sub(c.non_finite_samples);
+        signal_energy += c.input_rms.powi(2) * count as f64;
+        finite_samples += count;
         capture.packets += c.packets;
         capture.frames += c.frames;
         capture.timestamp_errors += c.timestamp_errors;
@@ -74,6 +175,9 @@ pub fn summarize(streams: &[StreamAudioDiagnostics]) -> (CaptureDiagnostics, Lat
         late.packets += stream.late.packets;
         late.frames += stream.late.frames;
     }
+    if finite_samples != 0 {
+        capture.input_rms = (signal_energy / finite_samples as f64).sqrt();
+    }
     if capture.rolling_pairs != 0 {
         capture.rolling_mean_abs_ns = (weighted_sum / u128::from(capture.rolling_pairs)) as u64;
     }
@@ -89,6 +193,8 @@ pub struct PacketTiming {
     deviations_ns: [u64; ROLLING_PACKETS],
     cursor: usize,
     length: usize,
+    sample_energy: f64,
+    signal: SignalMeter,
 }
 
 impl Default for PacketTiming {
@@ -100,11 +206,42 @@ impl Default for PacketTiming {
             deviations_ns: [0; ROLLING_PACKETS],
             cursor: 0,
             length: 0,
+            sample_energy: 0.0,
+            signal: SignalMeter::default(),
         }
     }
 }
 
 impl PacketTiming {
+    pub fn set_formats(&mut self, endpoint_mix: Option<AudioFormat>, stream: AudioFormat) {
+        self.counters.endpoint_mix_format = endpoint_mix;
+        self.counters.stream_format = Some(stream);
+    }
+
+    /// Measure the delivered samples before gain or mixing. Returns false if
+    /// the packet contains non-finite values, which must not reach the mixer.
+    pub fn observe_samples(&mut self, samples: &[f32]) -> bool {
+        self.signal.observe(samples);
+        let mut valid = true;
+        self.counters.input_samples += samples.len() as u64;
+        for &sample in samples {
+            if !sample.is_finite() {
+                self.counters.non_finite_samples += 1;
+                valid = false;
+                continue;
+            }
+            let magnitude = sample.abs();
+            self.counters.input_peak = self.counters.input_peak.max(magnitude);
+            self.counters.samples_over_full_scale += u64::from(magnitude > 1.0);
+            self.sample_energy += f64::from(sample).powi(2);
+        }
+        valid
+    }
+
+    pub fn malformed_packet(&mut self) {
+        self.counters.malformed_packets += 1;
+    }
+
     pub fn observe(&mut self, packet: PacketMetadata) {
         let PacketMetadata {
             device_frame_position,
@@ -157,8 +294,15 @@ impl PacketTiming {
     pub fn snapshot(&self, queue_drops: u64) -> CaptureDiagnostics {
         let history = &self.deviations_ns[..self.length];
         let sum: u128 = history.iter().map(|&value| u128::from(value)).sum();
+        let finite_samples = self.counters.input_samples - self.counters.non_finite_samples;
         CaptureDiagnostics {
             queue_drops,
+            stereo_signal: Some(self.signal.snapshot()),
+            input_rms: if finite_samples == 0 {
+                0.0
+            } else {
+                (self.sample_energy / finite_samples as f64).sqrt()
+            },
             rolling_mean_abs_ns: if self.length == 0 {
                 0
             } else {
@@ -174,6 +318,80 @@ impl PacketTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stereo_meter_tracks_channels_and_block_boundaries_without_serializing_samples() {
+        let mut meter = SignalMeter::default();
+        meter.observe(&[0.25, -0.5, 0.5, -0.25]);
+        meter.observe(&[-1.25, f32::NAN, 0.0, 0.5]);
+        let stats = meter.snapshot();
+        assert_eq!(stats.samples, [4, 4]);
+        assert_eq!(stats.peak, [1.25, 0.5]);
+        assert_eq!(stats.non_finite, [0, 1]);
+        assert_eq!(stats.over_full_scale, [1, 0]);
+        assert_eq!(stats.max_step, [1.75, 0.25]);
+        assert!((stats.rms[0] - ((0.0625f64 + 0.25 + 1.5625) / 4.0).sqrt()).abs() < 1e-10);
+        assert!((stats.rms[1] - (0.5625f64 / 3.0).sqrt()).abs() < 1e-10);
+        let json = serde_json::to_value(stats).unwrap();
+        assert!(json.get("previous").is_none());
+    }
+
+    #[test]
+    fn input_levels_detect_overrange_and_nonfinite_without_changing_samples() {
+        let mut timing = PacketTiming::default();
+        let samples = [0.0, 0.5, -1.25, f32::NAN, f32::INFINITY];
+        assert!(!timing.observe_samples(&samples));
+        timing.malformed_packet();
+        let stats = timing.snapshot(2);
+        assert_eq!(stats.input_samples, 5);
+        assert_eq!(stats.non_finite_samples, 2);
+        assert_eq!(stats.samples_over_full_scale, 1);
+        assert_eq!(stats.input_peak, 1.25);
+        assert!((stats.input_rms - ((0.25f64 + 1.5625) / 3.0).sqrt()).abs() < 1e-10);
+        assert_eq!(stats.malformed_packets, 1);
+        assert_eq!(stats.queue_drops, 2);
+        assert!(samples[3].is_nan());
+    }
+
+    #[test]
+    fn format_and_signal_statistics_are_per_stream() {
+        let format = AudioFormat {
+            encoding: SampleEncoding::IntegerPcm,
+            sample_rate: 44_100,
+            channels: 1,
+            container_bits: 24,
+            valid_bits: 24,
+            block_align: 3,
+            channel_mask: 4,
+        };
+        let mut timing = PacketTiming::default();
+        timing.set_formats(
+            Some(format),
+            AudioFormat {
+                encoding: SampleEncoding::Float,
+                sample_rate: 48_000,
+                channels: 2,
+                container_bits: 32,
+                valid_bits: 32,
+                block_align: 8,
+                channel_mask: 3,
+            },
+        );
+        assert!(timing.observe_samples(&[0.5, -0.5]));
+        let capture = timing.snapshot(0);
+        assert_eq!(capture.endpoint_mix_format, Some(format));
+        assert_eq!(
+            capture.stream_format.unwrap().encoding,
+            SampleEncoding::Float
+        );
+        let (summary, _) = summarize(&[StreamAudioDiagnostics {
+            stream_id: 1,
+            capture,
+            ..Default::default()
+        }]);
+        assert!(summary.stream_format.is_none());
+        assert_eq!(summary.input_rms, 0.5);
+    }
 
     fn packet(
         device_frame_position: u64,

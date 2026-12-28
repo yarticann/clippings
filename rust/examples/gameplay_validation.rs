@@ -11,6 +11,8 @@ mod palette;
 mod paths;
 #[path = "../src/replay/mod.rs"]
 mod replay;
+#[path = "../src/runtime_health.rs"]
+mod runtime_health;
 #[path = "../src/settings.rs"]
 mod settings;
 #[path = "../src/theme.rs"]

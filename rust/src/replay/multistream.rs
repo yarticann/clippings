@@ -183,6 +183,7 @@ impl<T> SynchronizedReplayBuffer<T> {
 
     fn enforce_byte_limit(&mut self) {
         while self.bytes > self.max_bytes {
+            let bytes_before_eviction = self.bytes;
             let next_keyframe = self
                 .packets
                 .iter()
@@ -193,11 +194,37 @@ impl<T> SynchronizedReplayBuffer<T> {
             if let Some(index) = next_keyframe {
                 let boundary = self.packets[index].pts_us;
                 self.retain_from_boundary(boundary);
+
+                // Audio and video timestamps are monotonic independently, not
+                // globally. Audio queued before this keyframe can therefore
+                // still overlap its PTS boundary and survive retain_from_boundary.
+                // Never spin forever if that retention pass cannot free bytes:
+                // discard leading audio until the next video keyframe, preserving
+                // a decodable video start. If that still cannot satisfy the cap,
+                // reset the replay window and let capture refill it.
+                if self.bytes >= bytes_before_eviction {
+                    while self.bytes > self.max_bytes {
+                        let Some(front) = self.packets.front() else {
+                            break;
+                        };
+                        if front.stream_id == VIDEO_STREAM_ID {
+                            self.clear();
+                            break;
+                        }
+                        let removed = self.packets.pop_front().expect("front packet exists");
+                        self.bytes = self.bytes.saturating_sub(removed.size_bytes);
+                    }
+                    if self.bytes > self.max_bytes
+                        && !self.packets.front().is_some_and(|packet| {
+                            packet.stream_id == VIDEO_STREAM_ID && packet.is_video_keyframe
+                        })
+                    {
+                        self.clear();
+                        break;
+                    }
+                }
             } else {
-                self.packets.clear();
-                self.bytes = 0;
-                self.latest_by_stream.clear();
-                self.latest_video_pts_us = None;
+                self.clear();
                 break;
             }
         }
@@ -250,6 +277,36 @@ mod tests {
             size_bytes: size,
             payload: pts_us as u64,
         }
+    }
+
+    #[test]
+    fn byte_limit_makes_progress_when_leading_audio_is_ahead_of_video_pts() {
+        let mut b = SynchronizedReplayBuffer::new(60_000_000, 20);
+        b.push(packet(1, 1_000, 20_000, false, 8)).unwrap();
+        b.push(packet(1, 2_000, 20_000, false, 8)).unwrap();
+        b.push(packet(0, 0, 16_667, true, 8)).unwrap();
+
+        assert_eq!(b.stats().bytes, 16);
+        assert_eq!(b.packets.len(), 2);
+        assert_eq!(b.packets.front().unwrap().stream_id, 1);
+        assert_eq!(b.packets.back().unwrap().stream_id, VIDEO_STREAM_ID);
+    }
+
+    #[test]
+    fn byte_limit_preserves_newest_gop_after_dropping_skewed_leading_audio() {
+        let mut b = SynchronizedReplayBuffer::new(60_000_000, 20);
+        b.push(packet(1, 1_000, 20_000, false, 8)).unwrap();
+        b.push(packet(1, 2_000, 20_000, false, 8)).unwrap();
+        b.push(packet(0, 0, 16_667, true, 8)).unwrap();
+        b.push(packet(0, 16_667, 16_667, false, 8)).unwrap();
+        b.push(packet(0, 33_334, 16_667, true, 8)).unwrap();
+
+        assert_eq!(b.stats().bytes, 8);
+        assert_eq!(b.packets.len(), 1);
+        let retained = b.packets.front().unwrap();
+        assert_eq!(retained.stream_id, VIDEO_STREAM_ID);
+        assert!(retained.is_video_keyframe);
+        assert_eq!(retained.pts_us, 33_334);
     }
 
     #[test]

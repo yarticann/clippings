@@ -170,6 +170,9 @@ struct ClippingsShell {
     hotkey_focus: gpui::FocusHandle,
     hotkey_blur: Option<gpui::Subscription>,
     last_save_at: Option<std::time::Instant>,
+    save_in_progress: bool,
+    capture_stopping: bool,
+    exit_requested: bool,
     window_handle: AnyWindowHandle,
     clips: Vec<Clip>,
     thumbnails: HashMap<PathBuf, Arc<gpui::RenderImage>>,
@@ -188,6 +191,8 @@ struct ClippingsShell {
     trim_request: u64,
     rename_field: gpui::Entity<TextField>,
     recording_fields: [gpui::Entity<TextField>; 3],
+    recording_change_id: u64,
+    recording_pending_apply: bool,
     recording_error: Option<String>,
     recording_success: Option<u64>,
     recording_notice_id: u64,
@@ -311,6 +316,24 @@ impl ClippingsShell {
                 field
             })
         });
+        for field in &recording_fields {
+            cx.observe(field, |view: &mut Self, _, cx| {
+                view.recording_change_id = view.recording_change_id.wrapping_add(1);
+                let change_id = view.recording_change_id;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(650))
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.recording_change_id == change_id {
+                            view.apply_recording_settings(cx);
+                        }
+                    });
+                })
+                .detach();
+            })
+            .detach();
+        }
         let resolved_theme = settings.theme.resolve();
         let (displays, display_error) = match crate::displays::enumerate() {
             Ok(displays) => (displays, None),
@@ -351,6 +374,9 @@ impl ClippingsShell {
             hotkey_focus: cx.focus_handle(),
             hotkey_blur: None,
             last_save_at: None,
+            save_in_progress: false,
+            capture_stopping: false,
+            exit_requested: false,
             window_handle,
             clips: Vec::new(),
             thumbnails: HashMap::new(),
@@ -369,6 +395,8 @@ impl ClippingsShell {
             trim_request: 0,
             rename_field,
             recording_fields,
+            recording_change_id: 0,
+            recording_pending_apply: false,
             recording_error: None,
             recording_success: None,
             recording_notice_id: 0,
@@ -448,6 +476,7 @@ impl ClippingsShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.page == page;
+        let accent = palette::accent(self.settings.accent_color.rgb());
         div()
             .id(glyph)
             .w(px(42.))
@@ -467,11 +496,11 @@ impl ClippingsShell {
             .justify_center()
             .cursor_pointer()
             .hover(move |style| {
-                style.bg(rgb(palette::color(if active {
-                    palette::PRIMARY
+                style.bg(if active {
+                    rgb(accent)
                 } else {
-                    palette::RAISED
-                })))
+                    rgb(palette::color(palette::RAISED))
+                })
             })
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.page != page {
@@ -511,15 +540,35 @@ impl ClippingsShell {
 
     fn save_replay(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        if self
-            .last_save_at
-            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
+        if self.exit_requested
+            || self.save_in_progress
+            || self
+                .last_save_at
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
         {
             return;
         }
-        let result =
+        self.save_in_progress = true;
+        // Give immediate feedback as soon as the save hotkey is accepted.
+        // Export runs asynchronously; do not make the user wait for MP4 encoding.
+        self.record_event(
+            DiagnosticSeverity::Info,
+            "Replay clip save requested.",
+            Some((
+                "export-success",
+                "clippings · saving clip",
+                "Your replay clip is being saved.",
+            )),
+            cx,
+        );
+        let settings = self.settings.clone();
+        let replay = Arc::clone(&self.replay);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let _health = crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Export);
+
             (|| -> Result<(PathBuf, usize, crate::replay::session::VideoCadence), String> {
-                let paths = self.settings.path_policy()?;
+                let paths = settings.path_policy()?;
                 paths.ensure_clip_directory()?;
                 let output_dir = paths.clip_directory();
                 let stamp = SystemTime::now()
@@ -527,18 +576,19 @@ impl ClippingsShell {
                     .unwrap_or_default()
                     .as_secs();
                 let (snapshot, replay_stats) = {
-                    let session = self
-                        .replay
-                        .lock()
+                    let lock_start = std::time::Instant::now();
+                    let locked = replay.lock();
+                    crate::runtime_health::lock_wait(crate::runtime_health::Loop::Export, lock_start.elapsed());
+                    let session = locked
                         .map_err(|_| "Replay session lock was poisoned".to_string())?;
                     let stats = session.stats();
                     let snapshot = session.snapshot_last(
-                        i64::from(self.settings.replay_duration_seconds) * 1_000_000,
+                        i64::from(settings.replay_duration_seconds) * 1_000_000,
                     )?;
                     (snapshot, stats)
                 };
                 let available = paths.available_free_bytes()?;
-                let estimated = (u64::from(self.settings.video_bitrate_mbps)
+                let estimated = (u64::from(settings.video_bitrate_mbps)
                     .saturating_mul(1_000_000)
                     .saturating_mul(u64::try_from(replay_stats.duration_us.max(0)).unwrap_or(0))
                     / 8_000_000)
@@ -555,14 +605,19 @@ impl ClippingsShell {
                 }
                 let path = output_dir.join(snapshot.session_id().clip_filename(stamp));
                 let cadence = snapshot.video_cadence();
+                crate::runtime_health::progress(crate::runtime_health::Loop::Export);
                 let count = snapshot.write_mp4(&path)?;
                 Ok((path, count, cadence))
-            })();
+            })()
+            }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.save_in_progress = false;
+                view.last_save_at = Some(std::time::Instant::now());
         match result {
             Ok((path, count, cadence)) => {
-                self.library_changed(None, Some(path.clone()), cx);
-                self.capture_status = format!("Saved {count} packets to {}", path.display());
-                self.record_event(
+                view.library_changed(None, Some(path.clone()), cx);
+                view.capture_status = format!("Saved {count} packets to {}", path.display());
+                view.record_event(
                     DiagnosticSeverity::Info,
                     format!(
                         "Exported clip {} · {} video packets · packet PTS cadence {} · max interval {:.3} ms",
@@ -571,17 +626,13 @@ impl ClippingsShell {
                         cadence.timestamp_fps.map_or_else(|| "unavailable".into(), |fps| format!("{fps:.2} FPS")),
                         cadence.max_interval_us as f64 / 1000.0
                     ),
-                    Some((
-                        "export-success",
-                        "clippings · clip saved",
-                        "Your replay clip was exported successfully.",
-                    )),
+                    None,
                     cx,
                 );
             }
             Err(error) => {
-                self.capture_status = format!("Save failed: {error}");
-                self.record_event(
+                view.capture_status = format!("Save failed: {error}");
+                view.record_event(
                     DiagnosticSeverity::Error,
                     format!("Export failed: {error}"),
                     Some(("export-failure", "clippings · export failed", &error)),
@@ -589,10 +640,15 @@ impl ClippingsShell {
                 );
             }
         }
-        // Start the cooldown after export completes so queued repeated keydowns
-        // cannot launch a second save immediately after a slow first export.
-        self.last_save_at = Some(std::time::Instant::now());
-        cx.notify();
+
+                if view.recording_pending_apply {
+                    view.recording_pending_apply = false;
+                    view.apply_recording_settings(cx);
+                }
+                view.finish_exit_if_ready(cx);
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn record_event(
@@ -603,24 +659,22 @@ impl ClippingsShell {
         cx: &mut Context<Self>,
     ) {
         let description = description.into();
-        if let Ok(paths) = self.settings.path_policy() {
-            if let Err(error) = diagnostics_history::record(&paths, severity, description) {
-                self.diagnostics_status = error;
-            }
-            match diagnostics_history::read(&paths) {
-                Ok(entries) => self.diagnostics_entries = entries,
-                Err(error) => self.diagnostics_status = error,
-            }
-        } else {
-            self.diagnostics_status =
-                "Diagnostics folder is unavailable for the current storage mode".into();
-        }
         if let Some((key, title, body)) = notification {
+            let category_enabled = self.settings.notifications_enabled
+                && match key {
+                    "export-success" => self.settings.notify_clip_saved,
+                    "buffer-state" => self.settings.notify_buffer_state,
+                    "export-failure" | "capture-failure" | "capture-preference" => {
+                        self.settings.notify_errors
+                    }
+                    "capture-recovered" => self.settings.notify_recovery,
+                    _ => true,
+                };
             let now = std::time::Instant::now();
-            let allowed = self
-                .notification_times
-                .get(key)
-                .is_none_or(|previous| now.duration_since(*previous) >= Duration::from_secs(4));
+            let allowed = category_enabled
+                && self.notification_times.get(key).is_none_or(|previous| {
+                    now.duration_since(*previous) >= Duration::from_millis(850)
+                });
             if allowed {
                 self.notification_times.insert(key.to_owned(), now);
                 self.notification_times
@@ -674,6 +728,18 @@ impl ClippingsShell {
                         unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(tone) };
                 }
             }
+        }
+        if let Ok(paths) = self.settings.path_policy() {
+            if let Err(error) = diagnostics_history::record(&paths, severity, description) {
+                self.diagnostics_status = error;
+            }
+            match diagnostics_history::read(&paths) {
+                Ok(entries) => self.diagnostics_entries = entries,
+                Err(error) => self.diagnostics_status = error,
+            }
+        } else {
+            self.diagnostics_status =
+                "Diagnostics folder is unavailable for the current storage mode".into();
         }
         cx.notify();
     }
@@ -785,7 +851,12 @@ impl ClippingsShell {
         cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move { library::scan(&paths) })
+                .spawn(async move {
+                    let _health = crate::runtime_health::WorkerGuard::enter(
+                        crate::runtime_health::Loop::Library,
+                    );
+                    library::scan(&paths)
+                })
                 .await;
             this.update(cx, |view, cx| {
                 view.library_status = format_scan_status(&report);
@@ -1293,6 +1364,9 @@ impl ClippingsShell {
     }
 
     fn toggle_capture(&mut self, cx: &mut Context<Self>) {
+        if self.capture_stopping || self.exit_requested {
+            return;
+        }
         let requested = !self.buffer_running && self.capture_worker.is_none();
         self.save_capture_request(requested, cx);
         self.set_capture_running(requested, cx);
@@ -1316,49 +1390,85 @@ impl ClippingsShell {
         }
     }
 
+    fn finish_exit_if_ready(&mut self, cx: &mut Context<Self>) {
+        if self.exit_requested
+            && !self.capture_stopping
+            && !self.save_in_progress
+            && self.capture_worker.is_none()
+        {
+            cx.quit();
+        }
+    }
+
     fn set_capture_running(&mut self, running: bool, cx: &mut Context<Self>) {
-        if running && !can_start_capture(self.capture_worker.is_some(), self.buffer_running) {
+        if self.capture_stopping
+            || (running
+                && (self.exit_requested
+                    || !can_start_capture(self.capture_worker.is_some(), self.buffer_running)))
+        {
             return;
         }
         if !running {
             self.capture_phase = CapturePhase::Stopped;
-        }
-        if !running {
+            self.buffer_running = false;
             let Some(worker) = self.capture_worker.take() else {
-                self.buffer_running = false;
                 if let Some(tray) = &self.tray_manager {
                     tray.set_capture_running(false);
                 }
+                self.finish_exit_if_ready(cx);
                 cx.notify();
                 return;
             };
-            self.buffer_running = false;
-            self.capture_status = "Stopping capture…".into();
-            match worker.stop() {
-                Ok(()) => {
-                    self.capture_status = self
-                        .capture_worker_status
-                        .as_ref()
-                        .and_then(|status| status.lock().ok().map(|value| value.clone()))
-                        .unwrap_or_else(|| "Capture stopped".into());
-                }
-                Err(error) => {
-                    self.capture_phase = CapturePhase::Failed;
-                    self.capture_status = format!("Stopped with error: {error}");
-                    self.had_capture_failure = true;
-                    self.record_event(
-                        DiagnosticSeverity::Error,
-                        format!("Capture shutdown failed: {error}"),
-                        Some((
-                            "capture-failure",
-                            "clippings · capture shutdown failed",
-                            &error,
-                        )),
-                        cx,
-                    );
-                }
-            }
+            self.capture_stopping = true;
             self.capture_worker_status = None;
+            self.capture_status = "Stopping capture…".into();
+            if let Some(tray) = &self.tray_manager {
+                tray.set_capture_running(false);
+            }
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { worker.stop() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.capture_stopping = false;
+                    match result {
+                        Ok(()) => {
+                            view.capture_status = "Capture stopped".into();
+                            view.record_event(
+                                DiagnosticSeverity::Info,
+                                "Replay buffer stopped",
+                                Some((
+                                    "buffer-state",
+                                    "clippings · buffer stopped",
+                                    "Replay capture is off.",
+                                )),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            view.capture_phase = CapturePhase::Failed;
+                            view.capture_status = format!("Stopped with error: {error}");
+                            view.had_capture_failure = true;
+                            view.record_event(
+                                DiagnosticSeverity::Error,
+                                format!("Capture shutdown failed: {error}"),
+                                Some((
+                                    "capture-failure",
+                                    "clippings · capture shutdown failed",
+                                    &error,
+                                )),
+                                cx,
+                            );
+                        }
+                    }
+                    view.finish_exit_if_ready(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
         } else {
             self.refresh_displays();
             self.capture_selected_display = self
@@ -1445,7 +1555,7 @@ impl ClippingsShell {
                                             view.record_event(
                                                 DiagnosticSeverity::Info,
                                                 "Capture initialized successfully",
-                                                None,
+                                                Some(("buffer-state", "clippings · buffer running", "Replay capture is active.")),
                                                 cx,
                                             );
                                         }
@@ -1530,9 +1640,13 @@ impl ClippingsShell {
             HotkeyAction::SaveReplay => self.save_replay(cx),
             HotkeyAction::ToggleCapture => self.toggle_capture(cx),
             HotkeyAction::ToggleVisibility => {
-                let _ = cx.update_window(self.window_handle, |_, window, _| {
+                match cx.update_window(self.window_handle, |_, window, _| {
                     window_visibility::toggle(window)
-                });
+                }) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => crate::runtime_health::note("window", &error),
+                    Err(error) => crate::runtime_health::note("window", &error.to_string()),
+                }
             }
         }
     }
@@ -1540,25 +1654,36 @@ impl ClippingsShell {
     fn tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         match action {
             TrayAction::Show => {
-                let _ = self
+                match self
                     .window_handle
-                    .update(cx, |_, window, _| window_visibility::show(window));
+                    .update(cx, |_, window, _| window_visibility::show(window))
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => crate::runtime_health::note("window", &error),
+                    Err(error) => crate::runtime_health::note("window", &error.to_string()),
+                }
             }
             TrayAction::ShowHide => self.hotkey_trigger(HotkeyAction::ToggleVisibility, cx),
             TrayAction::ToggleCapture => self.hotkey_trigger(HotkeyAction::ToggleCapture, cx),
             TrayAction::SaveReplay => self.hotkey_trigger(HotkeyAction::SaveReplay, cx),
             TrayAction::OpenLibrary => {
                 self.page = Page::Library;
-                let _ = self
+                match self
                     .window_handle
-                    .update(cx, |_, window, _| window_visibility::show(window));
+                    .update(cx, |_, window, _| window_visibility::show(window))
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => crate::runtime_health::note("window", &error),
+                    Err(error) => crate::runtime_health::note("window", &error.to_string()),
+                }
                 self.refresh_library(cx);
             }
             TrayAction::Exit => {
-                if self.buffer_running {
+                self.exit_requested = true;
+                if self.capture_worker.is_some() && !self.capture_stopping {
                     self.set_capture_running(false, cx);
                 }
-                cx.quit();
+                self.finish_exit_if_ready(cx);
             }
             TrayAction::SystemThemeChanged(theme) => {
                 if self.settings.theme == ThemeMode::System {
@@ -1710,7 +1835,7 @@ impl ClippingsShell {
                                 rgb(palette::color(palette::RAISED))
                             })
                             .text_color(if active {
-                                rgb(palette::color(palette::LAVENDER))
+                                rgb(palette::color(palette::PURPLE))
                             } else {
                                 rgb(palette::color(palette::MUTED))
                             })
@@ -1726,7 +1851,7 @@ impl ClippingsShell {
                                 },
                                 17.,
                                 if active {
-                                    palette::LAVENDER
+                                    palette::PURPLE
                                 } else {
                                     palette::TEXT
                                 },
@@ -1961,6 +2086,7 @@ impl ClippingsShell {
 
     fn render_rename_editor(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.rename_target.as_ref()?;
+        let accent = palette::accent(self.settings.accent_color.rgb());
         let panel = div()
             .w(px(440.))
             .p_5()
@@ -2022,11 +2148,11 @@ impl ClippingsShell {
                             .px_3()
                             .py_2()
                             .rounded_md()
-                            .bg(rgb(palette::color(palette::PURPLE)))
+                            .bg(rgb(accent))
                             .text_sm()
                             .when(!self.rename_busy, |el| {
                                 el.cursor_pointer()
-                                    .hover(|s| s.bg(rgb(palette::color(palette::PRIMARY))))
+                                    .hover(move |s| s.bg(rgb(accent)))
                                     .on_click(cx.listener(|view, _, _, cx| view.commit_rename(cx)))
                             })
                             .child(if self.rename_busy {
@@ -2080,10 +2206,18 @@ impl ClippingsShell {
         value: String,
         detail: &'static str,
         icon: Icon,
+        target: Option<Page>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         div()
-            .flex_1()
-            .p_4()
+            .when(title == "BUFFER STATUS", |card| {
+                card.w(px(340.)).flex_none()
+            })
+            .when(title != "BUFFER STATUS", |card| {
+                card.w(px(220.)).flex_none()
+            })
+            .h(px(112.))
+            .p_3()
             .rounded_lg()
             .bg(rgb(palette::color(palette::SURFACE)))
             .border_1()
@@ -2104,7 +2238,7 @@ impl ClippingsShell {
             .child(
                 div()
                     .mt_2()
-                    .text_2xl()
+                    .text_xl()
                     .text_color(rgb(palette::color(palette::TEXT)))
                     .child(value),
             )
@@ -2115,6 +2249,27 @@ impl ClippingsShell {
                     .text_color(rgb(palette::color(palette::SUBTLE)))
                     .child(detail),
             )
+            .when(target.is_some(), |card| {
+                let page = target.expect("clickable stat card has a target");
+                div()
+                    .w_full()
+                    .child(card.id(title).cursor_pointer().on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            if view.page != page {
+                                view.page_scroll = gpui::ScrollHandle::new();
+                            }
+                            view.page = page;
+                            view.load_visible_thumbnails(cx);
+                            if matches!(page, Page::Library | Page::Pins)
+                                && !view.library_scanned
+                                && !view.library_scanning
+                            {
+                                view.refresh_library(cx);
+                            }
+                            cx.notify();
+                        },
+                    )))
+            })
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2288,11 +2443,7 @@ impl ClippingsShell {
                             .px_4()
                             .py_2()
                             .rounded_lg()
-                            .bg(if self.buffer_running {
-                                rgb(palette::color(palette::SELECTED))
-                            } else {
-                                rgb(palette::color(palette::PURPLE))
-                            })
+                            .bg(rgb(palette::accent(self.settings.accent_color.rgb())))
                             .text_color(rgb(palette::color(palette::WHITE)))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.toggle_capture(cx)))
@@ -2306,7 +2457,7 @@ impl ClippingsShell {
                                     Icon::Record
                                 },
                                 16.,
-                                palette::TEXT,
+                                palette::WHITE,
                             ))
                             .child(if self.buffer_running {
                                 "Stop buffer"
@@ -2394,6 +2545,7 @@ impl ClippingsShell {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_3()
                     .child(
                         self.stat_card(
@@ -2406,6 +2558,8 @@ impl ClippingsShell {
                             .into(),
                             "Replay capture",
                             Icon::Record,
+                            None,
+                            cx,
                         ),
                     )
                     .child(self.stat_card(
@@ -2413,12 +2567,16 @@ impl ClippingsShell {
                         clip_count,
                         "MP4 files in your clip folder",
                         Icon::Library,
+                        Some(Page::Library),
+                        cx,
                     ))
                     .child(self.stat_card(
                         "PINNED",
                         pin_count,
                         "Persistent file references",
                         Icon::Pin,
+                        Some(Page::Pins),
+                        cx,
                     )),
             )
             .child(
@@ -2644,14 +2802,9 @@ impl ClippingsShell {
                     .text_color(rgb(palette::color(palette::TEXT)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.buffer_running {
-                            view.recording_error =
-                                Some("Stop capture before changing recording settings.".into());
-                        } else {
-                            view.recording_fields[1]
-                                .update(cx, |field, cx| field.set_text(fps.to_string(), cx));
-                            view.recording_error = None;
-                        }
+                        view.recording_fields[1]
+                            .update(cx, |field, cx| field.set_text(fps.to_string(), cx));
+                        view.recording_error = None;
                         cx.notify();
                     }))
                     .child(format!("{fps}")),
@@ -2665,8 +2818,9 @@ impl ClippingsShell {
                 .flex().flex_col().gap_2()
                 .child(Self::settings_heading("Capture & Replay"))
                 .child(self.capture_settings_status(cx))
+                .child(self.render_display_settings(cx))
                 .child(div().text_xs().text_color(rgb(palette::color(palette::SUBTLE)))
-                    .child("Recording changes apply on the next capture."))
+                    .child("Changes apply automatically. If a clip is saving, they wait until the export finishes; capture then restarts with a fresh buffer."))
                 .child(div().flex().items_center().gap_3()
                     .child(div().w(px(165.)).flex_none().text_sm().text_color(rgb(palette::color(palette::MUTED))).child("Output resolution"))
                     .child(div().flex().items_center().gap_2()
@@ -2679,17 +2833,8 @@ impl ClippingsShell {
                 .child(self.recording_field_row("Video bitrate (Mbps)", 2))
                 .child(div().text_xs().text_color(rgb(palette::color(palette::SUBTLE)))
                     .child(format!("0.5\u{2013}60 minutes \u{00B7} 15\u{2013}144 FPS \u{00B7} 10\u{2013}150 Mbps. Saved replay length {}. The buffer is limited to 2 GiB.", crate::settings::duration_label(self.settings.replay_duration_seconds))))
-                .child(div().flex().items_center().gap_3()
-                    .child(div().id("apply-recording-settings").flex_none().px_3().py_2().rounded_md()
-                        .bg(rgb(palette::color(if self.buffer_running { palette::RAISED } else { palette::SELECTED })))
-                        .text_sm().text_color(rgb(palette::color(if self.buffer_running { palette::SUBTLE } else { palette::TEXT })))
-                        .when(!self.buffer_running, |button| button.cursor_pointer()
-                            .hover(|style| style.bg(rgb(palette::color(palette::PRIMARY))))
-                            .active(|style| style.bg(rgb(palette::color(palette::PURPLE))))
-                            .on_click(cx.listener(|view, _, _, cx| view.apply_recording_settings(cx))))
-                        .child("Apply recording settings"))
-                    .when(self.recording_success.is_some(), |row| row.child(
-                        div().text_sm().text_color(rgb(palette::color(palette::HIGHLIGHT))).child("Saved for the next capture."))))
+                .when(self.recording_pending_apply, |row| row.child(
+                    div().text_sm().text_color(rgb(palette::color(palette::HIGHLIGHT))).child("Queued — will apply after the current clip finishes saving.")))
                 .when_some(self.recording_error.clone(), |element, error| element.child(
                     div().text_sm().text_color(rgb(palette::color(palette::ERROR))).child(error)))
                 .child(div().flex().items_center().gap_3()
@@ -2701,7 +2846,6 @@ impl ClippingsShell {
             .child(self.render_audio_settings(cx))
             .child(self.render_storage_settings(cx))
             .child(self.render_appearance_settings(cx))
-            .child(self.render_display_settings(cx))
             .child(self.render_lifecycle_settings(cx))
             .child(self.render_hotkey_settings(cx))
             .child(self.render_about())
@@ -2991,6 +3135,7 @@ impl ClippingsShell {
     }
 
     fn render_clip_volume(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let accent = palette::accent(self.settings.accent_color.rgb());
         let bounds = self.volume_bounds.clone();
         let volume = self.clip_volume_draft;
         let track = gpui::canvas(
@@ -3008,7 +3153,7 @@ impl ClippingsShell {
                 ));
                 let progress =
                     Bounds::new(gpui::point(rect.left(), y - px(2.)), size(width, px(4.)));
-                window.paint_quad(gpui::fill(progress, rgb(palette::color(palette::PURPLE))));
+                window.paint_quad(gpui::fill(progress, rgb(accent)));
                 let x = (rect.left() + width - px(4.)).clamp(rect.left(), rect.right() - px(8.));
                 window.paint_quad(gpui::fill(
                     Bounds::new(gpui::point(x, y - px(8.)), size(px(8.), px(16.))),
@@ -3205,6 +3350,57 @@ impl ClippingsShell {
             .child(label)
     }
 
+    fn alert_toggle_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        which: u8,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette::color(palette::MUTED)))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(palette::color(if enabled {
+                        palette::SELECTED
+                    } else {
+                        palette::RAISED
+                    })))
+                    .text_sm()
+                    .text_color(rgb(palette::color(palette::TEXT)))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.toggle_alert_setting(which, cx)),
+                    )
+                    .child(if enabled { "On" } else { "Off" }),
+            )
+    }
+
+    fn toggle_alert_setting(&mut self, which: u8, cx: &mut Context<Self>) {
+        match which {
+            0 => self.settings.notifications_enabled = !self.settings.notifications_enabled,
+            1 => self.settings.notify_clip_saved = !self.settings.notify_clip_saved,
+            2 => self.settings.notify_buffer_state = !self.settings.notify_buffer_state,
+            3 => self.settings.notify_errors = !self.settings.notify_errors,
+            _ => self.settings.notify_recovery = !self.settings.notify_recovery,
+        }
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
     fn render_appearance_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .p_5()
@@ -3228,6 +3424,12 @@ impl ClippingsShell {
                 .child(div().text_sm().text_color(rgb(palette::color(palette::MUTED))).child("Sound effects"))
                 .child(self.settings_button("sound-effects-toggle", if self.settings.sound_effects_enabled { "Enabled" } else { "Disabled" }, SettingControl::SoundToggle, 1, cx)))
             .child(div().text_xs().text_color(rgb(palette::color(palette::SUBTLE))).child("The tray menu follows the selected theme. System sound cues follow the sound toggle."))
+            .child(Self::settings_heading("Alerts"))
+            .child(self.alert_toggle_row("alerts-master", "All notifications", self.settings.notifications_enabled, 0, cx))
+            .child(self.alert_toggle_row("alert-clip-saved", "Clip saved", self.settings.notify_clip_saved, 1, cx))
+            .child(self.alert_toggle_row("alert-buffer-state", "Buffer on / off", self.settings.notify_buffer_state, 2, cx))
+            .child(self.alert_toggle_row("alert-errors", "Errors", self.settings.notify_errors, 3, cx))
+            .child(self.alert_toggle_row("alert-recovery", "Recovery notices", self.settings.notify_recovery, 4, cx))
             .child(self.render_clip_sound_settings(cx))
     }
 
@@ -4448,11 +4650,6 @@ impl ClippingsShell {
 
     fn apply_recording_settings(&mut self, cx: &mut Context<Self>) {
         self.recording_success = None;
-        if self.buffer_running {
-            self.recording_error = Some("Stop capture before changing recording settings.".into());
-            cx.notify();
-            return;
-        }
         let values = crate::settings::recording_input(
             self.recording_fields[0].read(cx).value(),
             self.recording_fields[1].read(cx).value(),
@@ -4466,48 +4663,99 @@ impl ClippingsShell {
                 return;
             }
         };
+        if (seconds, fps, mbps)
+            == (
+                self.settings.replay_duration_seconds,
+                self.settings.frame_rate,
+                self.settings.video_bitrate_mbps,
+            )
+        {
+            self.recording_error = None;
+            return;
+        }
+        if self.save_in_progress || self.capture_stopping {
+            self.recording_pending_apply = true;
+            self.recording_error = None;
+            self.capture_status = if self.save_in_progress {
+                "Recording settings queued until the clip finishes saving…".into()
+            } else {
+                "Recording settings queued until capture finishes restarting…".into()
+            };
+            cx.notify();
+            return;
+        }
         let mut candidate = self.settings.clone();
         candidate.replay_duration_seconds = seconds;
         candidate.frame_rate = fps;
         candidate.video_bitrate_mbps = mbps;
+        if self.buffer_running {
+            let Some(worker) = self.capture_worker.take() else {
+                self.recording_error =
+                    Some("Capture worker is unavailable; settings were not applied.".into());
+                cx.notify();
+                return;
+            };
+            self.buffer_running = false;
+            self.capture_phase = CapturePhase::Stopped;
+            self.capture_stopping = true;
+            if let Some(tray) = &self.tray_manager {
+                tray.set_capture_running(false);
+            }
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let stopped = cx
+                    .background_executor()
+                    .spawn(async move { worker.stop() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.capture_stopping = false;
+                    match stopped {
+                        Ok(()) => {
+                            view.recording_pending_apply = false;
+                            view.apply_recording_settings(cx);
+                            view.set_capture_running(true, cx);
+                        }
+                        Err(error) => {
+                            view.recording_error = Some(format!(
+                                "Could not restart capture for the new settings: {error}"
+                            ));
+                            view.capture_status =
+                                "Capture stopped; settings were not applied.".into();
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        if self.apply_recording_candidate(candidate) {
+            cx.notify();
+        }
+    }
+
+    fn apply_recording_candidate(&mut self, candidate: Settings) -> bool {
+        if let Err(error) = candidate.save() {
+            self.recording_error = Some(format!("Could not save recording settings: {error}"));
+            return false;
+        }
+        let seconds = candidate.replay_duration_seconds;
         let replay_handle = Arc::clone(&self.replay);
         let mut replay = match replay_handle.lock() {
             Ok(replay) => replay,
             Err(_) => {
-                self.recording_error = Some(
-                    "Could not apply replay retention because the replay buffer is unavailable."
-                        .into(),
-                );
-                cx.notify();
-                return;
+                self.recording_error =
+                    Some("Could not reset the replay buffer because it is unavailable.".into());
+                return false;
             }
         };
-        if let Err(error) = candidate.save() {
-            self.recording_error = Some(format!("Could not save recording settings: {error}"));
-            cx.notify();
-            return;
-        }
         self.settings = candidate;
         replay.set_retention(i64::from(seconds) * 1_000_000, 2 * 1024 * 1024 * 1024usize);
-        drop(replay);
-        self.recording_fields[0].update(cx, |field, cx| {
-            field.set_text(crate::settings::replay_minutes(seconds), cx)
-        });
         self.recording_error = None;
         self.recording_notice_id = self.recording_notice_id.wrapping_add(1);
         let notice = self.recording_notice_id;
         self.recording_success = Some(notice);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-            let _ = this.update(cx, |view, cx| {
-                if view.recording_success == Some(notice) {
-                    view.recording_success = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
+        true
     }
 
     fn sync_recording_fields(&mut self, cx: &mut Context<Self>) {
@@ -4648,6 +4896,7 @@ fn format_created(created: Option<SystemTime>) -> String {
 impl Render for ClippingsShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         palette::set_theme(self.resolved_theme);
+        palette::set_accent(self.settings.accent_color.rgb());
         if !matches!(self.page, Page::Library | Page::Pins) {
             self.pause_trim_preview();
         }
@@ -4800,6 +5049,26 @@ pub fn run() {
                 tray_manager.is_some(),
                 std::env::args_os().any(|arg| arg == "--show-window"),
             );
+            // System notification activation can arrive while the main window is hidden
+            // in the tray. Keep its handle available to the app-level response callback.
+            let notification_window: Arc<Mutex<Option<AnyWindowHandle>>> = Arc::new(Mutex::new(None));
+            let notification_window_response = Arc::clone(&notification_window);
+            cx.on_system_notification_response(move |response, app| {
+                if !response.tag.starts_with("clippings-") {
+                    return;
+                }
+                let handle = notification_window_response
+                    .lock()
+                    .ok()
+                    .and_then(|handle| handle.clone());
+                if let Some(handle) = handle {
+                    match handle.update(app, |_, window, _| window_visibility::show(window)) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => crate::runtime_health::note("notification-window", &error),
+                        Err(error) => crate::runtime_health::note("notification-window", &error.to_string()),
+                    }
+                }
+            });
             cx.open_window(
                 WindowOptions {
                     show: !start_hidden,
@@ -4817,6 +5086,9 @@ pub fn run() {
                 },
                 move |window, cx| {
                     let window_handle = window.window_handle();
+                    if let Ok(mut slot) = notification_window.lock() {
+                        *slot = Some(window_handle.clone());
+                    }
                     let view = cx.new(|view_cx| ClippingsShell::new(settings, hotkey_manager, tray_manager, lifecycle_status, hotkey_startup_error, window_handle, view_cx));
                     cx.update_entity(&view, |view, view_cx| {
                         view.refresh_library(view_cx);
@@ -4836,25 +5108,52 @@ pub fn run() {
                     cx.update_entity(&view, |_, view_cx| {
                         view_cx.spawn(async move |this, cx| {
                             let mut events = events_rx;
-                            while let Some(event) = events.next().await {
+                            let _health = crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::HotkeyDispatch);
+                            while let Some(command) = events.next().await {
+                                crate::runtime_health::progress(crate::runtime_health::Loop::HotkeyDispatch);
+                                crate::runtime_health::handled();
+                                let id = command.id;
+                                let action = format!("{:?}", command.action);
+                                crate::runtime_health::trace(id, "hotkeys", &action, "received");
                                 let keep_running = this.update(cx, |view, cx| {
-                                    match event {
+                                    crate::runtime_health::trace(id, "hotkeys", &action, "handler_begin");
+                                    match command.action {
                                         HotkeyEvent::Trigger(action) => view.hotkey_trigger(action, cx),
                                         HotkeyEvent::Registration(status) => {
                                             view.hotkey_status = status;
                                             cx.notify();
                                         }
                                     }
+                                    crate::runtime_health::trace(id, "hotkeys", &action, "handler_end");
                                     true
                                 }).unwrap_or(false);
-                                if !keep_running { break; }
+                                if !keep_running { crate::runtime_health::trace(id, "hotkeys", &action, "controller_unavailable"); break; }
                             }
                         }).detach();
                     });
                     cx.update_entity(&view, |_, view_cx| {
                         view_cx.spawn(async move |this, cx| {
-                            while let Some(action) = tray_rx.next().await {
-                                if this.update(cx, |view, cx| view.tray_action(action, cx)).is_err() { break; }
+                            let _health = crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::TrayDispatch);
+                            while let Some(command) = tray_rx.next().await {
+                                crate::runtime_health::progress(crate::runtime_health::Loop::TrayDispatch);
+                                crate::runtime_health::handled();
+                                let id = command.id;
+                                let action = format!("{:?}", command.action);
+                                crate::runtime_health::trace(id, "tray", &action, "received");
+                                if this.update(cx, |view, cx| {
+                                    crate::runtime_health::trace(id, "tray", &action, "handler_begin");
+                                    view.tray_action(command.action, cx);
+                                    crate::runtime_health::trace(id, "tray", &action, "handler_end");
+                                }).is_err() { crate::runtime_health::trace(id, "tray", &action, "controller_unavailable"); break; }
+                            }
+                        }).detach();
+                    });
+                    cx.update_entity(&view, |_, view_cx| {
+                        view_cx.spawn(async move |this, cx| {
+                            let _health = crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Ui);
+                            loop {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                if this.update(cx, |_, _| crate::runtime_health::progress(crate::runtime_health::Loop::Ui)).is_err() { break; }
                             }
                         }).detach();
                     });

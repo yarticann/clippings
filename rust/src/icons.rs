@@ -63,12 +63,12 @@ impl Icon {
     }
 }
 
-pub fn icon(kind: Icon, size: f32, color: u32) -> Svg {
+pub fn icon(kind: Icon, size: f32, _color: u32) -> Svg {
     svg()
         .data(kind.bytes())
         .w(px(size))
         .h(px(size))
-        .text_color(rgb(palette::color(color)))
+        .text_color(rgb(palette::button_icon()))
 }
 
 #[cfg(test)]

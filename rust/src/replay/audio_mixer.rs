@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
-use super::audio_diagnostics::LatePacketStats;
+use super::audio_diagnostics::{LatePacketStats, MixSignalDiagnostics, SignalMeter};
 
 const SAMPLE_RATE: u64 = 48_000;
 const CHANNELS: usize = 2;
@@ -143,6 +143,10 @@ pub struct AudioMixer {
     limiter_ceiling: f32,
     // Diagnostic cursor only. Rendering and placement do not consult it.
     rendered_until_frame: i128,
+    before_limiter: SignalMeter,
+    encoder_input: SignalMeter,
+    limited_windows: u64,
+    minimum_limiter_gain: f32,
 }
 
 impl Default for AudioMixer {
@@ -157,6 +161,19 @@ impl AudioMixer {
             sources: BTreeMap::new(),
             limiter_ceiling: DEFAULT_LIMITER_CEILING,
             rendered_until_frame: 0,
+            before_limiter: SignalMeter::default(),
+            encoder_input: SignalMeter::default(),
+            limited_windows: 0,
+            minimum_limiter_gain: 1.0,
+        }
+    }
+
+    pub fn signal_diagnostics(&self) -> MixSignalDiagnostics {
+        MixSignalDiagnostics {
+            before_limiter: self.before_limiter.snapshot(),
+            encoder_input: self.encoder_input.snapshot(),
+            limited_windows: self.limited_windows,
+            minimum_limiter_gain: self.minimum_limiter_gain,
         }
     }
 
@@ -362,7 +379,11 @@ impl AudioMixer {
                 }
             }
         }
-        apply_limiter(&mut recording, self.limiter_ceiling);
+        self.before_limiter.observe(&recording);
+        let gain = apply_limiter(&mut recording, self.limiter_ceiling);
+        self.limited_windows += u64::from(gain < 1.0);
+        self.minimum_limiter_gain = self.minimum_limiter_gain.min(gain);
+        self.encoder_input.observe(&recording);
         apply_limiter(&mut monitor, self.limiter_ceiling);
         AudioMixOutput { recording, monitor }
     }
@@ -372,7 +393,7 @@ fn frames_from_us_nearest(duration_us: i128) -> i128 {
     (duration_us * i128::from(SAMPLE_RATE) + 500_000) / 1_000_000
 }
 
-fn sanitize_gain(gain: f32) -> f32 {
+pub(crate) fn sanitize_gain(gain: f32) -> f32 {
     if gain.is_finite() {
         gain.clamp(0.0, 4.0)
     } else {
@@ -386,7 +407,7 @@ fn finite_sample(sample: f32) -> f32 {
         0.0
     }
 }
-fn apply_limiter(samples: &mut [f32], ceiling: f32) {
+fn apply_limiter(samples: &mut [f32], ceiling: f32) -> f32 {
     let peak = samples
         .iter()
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
@@ -395,6 +416,9 @@ fn apply_limiter(samples: &mut [f32], ceiling: f32) {
         for sample in samples {
             *sample *= gain;
         }
+        gain
+    } else {
+        1.0
     }
 }
 
@@ -457,6 +481,23 @@ mod tests {
             let expected = (packet + 1) as f32 / 20.0;
             assert!((output.recording[frame * CHANNELS] - expected).abs() < 0.0001);
         }
+    }
+
+    #[test]
+    fn signal_diagnostics_distinguish_sum_and_limited_encoder_input() {
+        let mut mixer = AudioMixer::new();
+        mixer.set_source(1, AudioSourceConfig::playback(1.0));
+        mixer.set_source(2, AudioSourceConfig::microphone(0.5, false));
+        mixer.push(block_at(1, 0, 0, 0.8, 480, false)).unwrap();
+        mixer.push(block_at(2, 0, 0, 0.8, 480, false)).unwrap();
+        let output = mixer.render(0, 480);
+        let stats = mixer.signal_diagnostics();
+        assert!((stats.before_limiter.peak[0] - 1.2).abs() < 0.0001);
+        assert!((stats.encoder_input.peak[0] - 0.98).abs() < 0.0001);
+        assert_eq!(stats.limited_windows, 1);
+        assert!((stats.minimum_limiter_gain - 0.98 / 1.2).abs() < 0.0001);
+        assert_eq!(stats.encoder_input.samples, [480, 480]);
+        assert!((output.recording[0] - 0.98).abs() < 0.0001);
     }
 
     #[test]
@@ -595,6 +636,17 @@ mod tests {
         let output = mixer.render(0, 960);
         assert_eq!(output.recording[480 * 2], 0.5);
         assert_eq!(output.recording[959 * 2], 0.5);
+    }
+
+    #[test]
+    fn gain_sanitization_matches_the_mixer_contract() {
+        assert_eq!(sanitize_gain(1.25), 1.25);
+        assert_eq!(sanitize_gain(0.0), 0.0);
+        assert_eq!(sanitize_gain(-1.0), 0.0);
+        assert_eq!(sanitize_gain(5.0), 4.0);
+        assert_eq!(sanitize_gain(f32::NAN), 1.0);
+        assert_eq!(sanitize_gain(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_gain(f32::NEG_INFINITY), 1.0);
     }
 
     #[test]

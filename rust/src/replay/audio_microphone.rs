@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::audio_capture::{CaptureEndpoint, CaptureKind, CaptureMessage};
 use super::audio_capture_group::CaptureWorkerGroup;
-use super::audio_mixer::{AudioMixer, TimedAudioBlock};
+use super::audio_mixer::{AudioMixer, TimedAudioBlock, sanitize_gain};
 use super::audio_trace::MicPacketTrace;
 
 pub const PRIMARY_STREAM_ID: u32 = u32::MAX - 10;
@@ -35,8 +35,22 @@ pub struct MicrophoneLevels {
     pub mixer_rejections: u64,
     pub input_rms: f32,
     pub post_gain_rms: f32,
+    /// Per-channel measurements expose channel imbalance and conversion errors.
+    pub input_channel_peak: [f32; 2],
+    pub post_gain_channel_peak: [f32; 2],
+    pub input_channel_rms: [f32; 2],
+    pub post_gain_channel_rms: [f32; 2],
+    /// Largest adjacent-sample step per channel, before and after gain.
+    pub input_channel_max_step: [f32; 2],
+    pub post_gain_channel_max_step: [f32; 2],
     #[serde(skip)]
     sum_squares: f64,
+    #[serde(skip)]
+    channel_sum_squares: [f64; 2],
+    #[serde(skip)]
+    channel_sample_count: [u64; 2],
+    #[serde(skip)]
+    previous_channel_sample: [Option<f32>; 2],
     #[serde(skip)]
     sample_count: u64,
 }
@@ -45,19 +59,41 @@ impl MicrophoneLevels {
     fn observe(&mut self, samples: &[f32], gain: f32) {
         self.applied_gain = gain;
         self.frames_received += (samples.len() / 2) as u64;
-        for &sample in samples {
+        for (index, &sample) in samples.iter().enumerate() {
+            let channel = index % 2;
             let magnitude = sample.abs();
             let post_gain = magnitude * gain;
             self.input_peak = self.input_peak.max(magnitude);
             self.post_gain_peak = self.post_gain_peak.max(post_gain);
+            self.input_channel_peak[channel] = self.input_channel_peak[channel].max(magnitude);
+            self.post_gain_channel_peak[channel] =
+                self.post_gain_channel_peak[channel].max(post_gain);
             self.samples_at_or_above_full_scale += u64::from(magnitude >= 1.0);
             self.post_gain_samples_at_or_above_full_scale += u64::from(post_gain >= 1.0);
             self.sum_squares += f64::from(sample).powi(2);
+            self.channel_sum_squares[channel] += f64::from(sample).powi(2);
+            self.channel_sample_count[channel] += 1;
+            if let Some(previous) = self.previous_channel_sample[channel] {
+                let step = (sample - previous).abs();
+                self.input_channel_max_step[channel] =
+                    self.input_channel_max_step[channel].max(step);
+                self.post_gain_channel_max_step[channel] =
+                    self.post_gain_channel_max_step[channel].max(step * gain);
+            }
+            self.previous_channel_sample[channel] = Some(sample);
             self.sample_count += 1;
         }
         if self.sample_count > 0 {
             self.input_rms = (self.sum_squares / self.sample_count as f64).sqrt() as f32;
             self.post_gain_rms = self.input_rms * gain;
+        }
+        for channel in 0..2 {
+            if self.channel_sample_count[channel] > 0 {
+                self.input_channel_rms[channel] = (self.channel_sum_squares[channel]
+                    / self.channel_sample_count[channel] as f64)
+                    .sqrt() as f32;
+                self.post_gain_channel_rms[channel] = self.input_channel_rms[channel] * gain;
+            }
         }
     }
 }
@@ -106,6 +142,9 @@ impl MicrophoneCaptureManager {
         gain: f32,
         fallback_gain: f32,
     ) -> Result<Self, String> {
+        // Keep diagnostic gain measurements identical to the gain actually used by the mixer.
+        let gain = sanitize_gain(gain);
+        let fallback_gain = sanitize_gain(fallback_gain);
         let primary = CaptureEndpoint {
             device_id: primary_device_id,
             stream_id: PRIMARY_STREAM_ID,
@@ -371,5 +410,13 @@ mod tests {
         assert_eq!(levels.samples_at_or_above_full_scale, 1);
         assert_eq!(levels.post_gain_samples_at_or_above_full_scale, 3);
         assert_eq!(levels.applied_gain, 2.0);
+        assert_eq!(levels.input_channel_peak, [0.75, 1.0]);
+        assert_eq!(levels.post_gain_channel_peak, [1.5, 2.0]);
+        assert!((levels.input_channel_rms[0] - 0.55901694).abs() < 0.0001);
+        assert!((levels.input_channel_rms[1] - 0.7905694).abs() < 0.0001);
+        assert!((levels.post_gain_channel_rms[0] - 1.1180339).abs() < 0.0001);
+        assert!((levels.post_gain_channel_rms[1] - 1.5811388).abs() < 0.0001);
+        assert_eq!(levels.input_channel_max_step, [0.5, 0.5]);
+        assert_eq!(levels.post_gain_channel_max_step, [1.0, 1.0]);
     }
 }

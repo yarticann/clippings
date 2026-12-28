@@ -266,6 +266,8 @@ impl FfmpegD3d11Worker {
         let thread = thread::Builder::new()
             .name("clippings-dxgi-nvenc".into())
             .spawn(move || {
+                let mut health =
+                    crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Capture);
                 let result = capture_loop(
                     thread_stop,
                     replay,
@@ -278,6 +280,9 @@ impl FfmpegD3d11Worker {
                     Arc::clone(&thread_status),
                     thread_video_stats,
                 );
+                if let Err(error) = &result {
+                    health.fail(&format!("Capture: {error}"));
+                }
                 if let Ok(mut value) = thread_status.lock() {
                     *value = match &result {
                         Ok(()) => "Capture stopped".into(),
@@ -354,6 +359,8 @@ impl AudioWorker {
         let thread = thread::Builder::new()
             .name("clippings-audio-mix-aac".into())
             .spawn(move || {
+                let mut health =
+                    crate::runtime_health::WorkerGuard::enter(crate::runtime_health::Loop::Audio);
                 let result = run_audio_worker(
                     thread_stop,
                     replay,
@@ -366,6 +373,7 @@ impl AudioWorker {
                     init_tx,
                 );
                 if let Err(error) = &result {
+                    health.fail(&format!("Audio: {error}"));
                     if let Ok(mut value) = thread_failure.lock() {
                         *value = Some(error.clone());
                     }
@@ -508,6 +516,7 @@ fn run_audio_worker(
             continue;
         }
 
+        crate::runtime_health::progress(crate::runtime_health::Loop::Audio);
         let mut tick = pipeline.tick()?;
         if let Some(trace) = tick.mic_trace.take() {
             microphone_trace.push(trace);
@@ -521,6 +530,7 @@ fn run_audio_worker(
             let (capture, late) = crate::replay::audio_diagnostics::summarize(&streams);
             if let Some(writer) = &mut diagnostics {
                 writer.set_microphone_stats(microphone.clone());
+                writer.set_mix_signal(pipeline.mix_signal_diagnostics());
                 writer.set_microphone_trace(std::mem::take(&mut microphone_trace));
                 writer.submit(tick.pts_us, streams);
                 diagnostic_error = writer.failure();
@@ -613,6 +623,7 @@ fn run_audio_worker(
         if let Some(writer) = &mut diagnostics {
             writer.set_microphone_trace(microphone_trace);
             writer.set_microphone_stats(pipeline.microphone_diagnostics());
+            writer.set_mix_signal(pipeline.mix_signal_diagnostics());
             writer.submit(pipeline.next_pts_us(), pipeline.diagnostics());
         }
     }
@@ -684,9 +695,10 @@ fn push_audio_packets(
     if packets.is_empty() {
         return Ok(());
     }
-    let mut session = replay
-        .lock()
-        .map_err(|_| "Replay buffer lock was poisoned".to_string())?;
+    let lock_start = Instant::now();
+    let locked = replay.lock();
+    crate::runtime_health::lock_wait(crate::runtime_health::Loop::Audio, lock_start.elapsed());
+    let mut session = locked.map_err(|_| "Replay buffer lock was poisoned".to_string())?;
     for packet in packets {
         if packet.stream_id != crate::replay::session::AUDIO_STREAM_ID {
             return Err(format!(
@@ -1198,6 +1210,7 @@ fn capture_loop(
         let mut frame_timestamp_from_wall = false;
         let result = 'capture: loop {
             if last_video_report.elapsed() >= Duration::from_secs(1) {
+                crate::runtime_health::progress(crate::runtime_health::Loop::Capture);
                 video_stats.elapsed_us = capture_epoch
                     .elapsed()
                     .as_micros()
@@ -1398,6 +1411,10 @@ fn capture_loop(
                 video_stats.encoded(buffered.pts_us);
                 let lock_start = Instant::now();
                 let session = replay.lock();
+                crate::runtime_health::lock_wait(
+                    crate::runtime_health::Loop::Capture,
+                    lock_start.elapsed(),
+                );
                 video_stats.replay_lock_wait_ns = video_stats
                     .replay_lock_wait_ns
                     .saturating_add(elapsed_ns(lock_start));
@@ -1438,7 +1455,13 @@ fn capture_loop(
             if let Ok(owned) = FfmpegPacket::clone_from(packet) {
                 if let Ok(buffered) = owned.into_buffer_packet((*codec_ctx).time_base) {
                     video_stats.encoded(buffered.pts_us);
-                    if let Ok(mut session) = replay.lock() {
+                    let lock_start = Instant::now();
+                    let locked = replay.lock();
+                    crate::runtime_health::lock_wait(
+                        crate::runtime_health::Loop::Capture,
+                        lock_start.elapsed(),
+                    );
+                    if let Ok(mut session) = locked {
                         let _ = session.buffer.push(TimedPacket {
                             stream_id: VIDEO_STREAM_ID,
                             pts_us: buffered.pts_us,

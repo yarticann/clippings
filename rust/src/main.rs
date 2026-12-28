@@ -21,6 +21,7 @@ mod palette;
 mod paths;
 #[allow(dead_code)]
 mod replay;
+mod runtime_health;
 mod settings;
 mod single_instance;
 mod startup;
@@ -55,5 +56,12 @@ fn main() {
         .num_threads(2)
         .thread_name(|index| format!("clippings-worker-{index}"))
         .build_global();
+    let _health_monitor = match runtime_health::Monitor::start() {
+        Ok(monitor) => Some(monitor),
+        Err(error) => {
+            eprintln!("Runtime health monitoring unavailable: {error}");
+            None
+        }
+    };
     app::run();
 }

@@ -227,6 +227,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aac_round_trip_preserves_distinct_stereo_levels() {
+        let mut encoder = AacEncoder::new(1, 192_000).unwrap();
+        let parameters = encoder.owned_codec_parameters().unwrap();
+        let mut samples = Vec::new();
+        for frame in 0..24_000 {
+            let t = frame as f32 / 48_000.0;
+            samples.push((t * 440.0 * std::f32::consts::TAU).sin() * 0.2);
+            samples.push((t * 880.0 * std::f32::consts::TAU).sin() * 0.05);
+        }
+        let mut packets = encoder.push_interleaved(&samples).unwrap();
+        packets.extend(encoder.finish().unwrap());
+        unsafe {
+            let codec = ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_AAC);
+            assert!(!codec.is_null());
+            let mut context = ff::avcodec_alloc_context3(codec);
+            assert!(!context.is_null());
+            assert_eq!(
+                ff::avcodec_parameters_to_context(context, parameters.as_ptr()),
+                0
+            );
+            assert_eq!(ff::avcodec_open2(context, codec, ptr::null_mut()), 0);
+            let mut frame = ff::av_frame_alloc();
+            assert!(!frame.is_null());
+            let mut energy = [0.0f64; 2];
+            let mut frames = 0usize;
+            let mut drain = || {
+                loop {
+                    let result = ff::avcodec_receive_frame(context, frame);
+                    if result < 0 {
+                        assert!(
+                            result == -11 || result == ff::AVERROR_EOF,
+                            "decode: {result}"
+                        );
+                        break;
+                    }
+                    assert_eq!(
+                        (*frame).format,
+                        ff::AVSampleFormat::AV_SAMPLE_FMT_FLTP as i32
+                    );
+                    assert_eq!((*frame).ch_layout.nb_channels, 2);
+                    assert_eq!((*frame).sample_rate, 48_000);
+                    for channel in 0..2 {
+                        let data = (*(*frame).extended_data.add(channel)).cast::<f32>();
+                        for i in 0..(*frame).nb_samples as usize {
+                            let sample = *data.add(i);
+                            assert!(sample.is_finite());
+                            energy[channel] += f64::from(sample).powi(2);
+                        }
+                    }
+                    frames += (*frame).nb_samples as usize;
+                    ff::av_frame_unref(frame);
+                }
+            };
+            for packet in &packets {
+                assert_eq!(ff::avcodec_send_packet(context, packet.payload.as_ptr()), 0);
+                drain();
+            }
+            assert_eq!(ff::avcodec_send_packet(context, ptr::null()), 0);
+            drain();
+            assert!(frames >= 24_000);
+            let rms = energy.map(|e| (e / frames as f64).sqrt());
+            assert!((0.12..0.16).contains(&rms[0]), "{rms:?}");
+            assert!((0.03..0.045).contains(&rms[1]), "{rms:?}");
+            ff::av_frame_free(&mut frame);
+            ff::avcodec_free_context(&mut context);
+        }
+    }
+
+    #[test]
     fn encodes_and_flushes_48khz_stereo_float_audio() {
         let mut encoder = AacEncoder::new(1, 192_000).expect("AAC encoder should open");
         let mut packets = Vec::new();

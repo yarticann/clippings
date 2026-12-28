@@ -13,10 +13,10 @@ AppName=clippings validation
 AppId=Clippings.Rust.1
 AppName=clippings
 #endif
-AppVersion=1.0.0
-AppVerName=clippings 1.0.0
-VersionInfoVersion=1.0.0.0
-AppPublisher=clippings
+AppVersion=1.0.1
+AppVerName=clippings 1.0.1
+VersionInfoVersion=1.0.1.0
+AppPublisher=yarticann
 DefaultDirName={code:InstallDirectory}
 UsePreviousAppDir=no
 DisableDirPage=yes
@@ -35,7 +35,7 @@ SetupIconFile=..\assets\clippings.ico
 UninstallDisplayIcon={app}\clippings.exe
 UninstallFilesDir={app}\clippings-1.0-uninstall
 OutputDir={#OutputDir}
-OutputBaseFilename=clippings-1.0.0-setup
+OutputBaseFilename=clippings-1.0.1-setup
 WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=yes
@@ -116,7 +116,7 @@ begin
   end;
   v := VersionOf(LegacyDirectory + '\clippings.exe');
   if (v = '0.58.0.0') or
-     ((v = '1.0.0.0') and FileExists(RecoveryDirectory + '\clippings-0.58.exe')) then
+     (((v = '1.0.0.0') or (v = '1.0.1.0')) and FileExists(RecoveryDirectory + '\clippings-0.58.exe')) then
     Result := LegacyDirectory
   else Result := FreshDirectory;
 end;
@@ -162,7 +162,7 @@ begin
   end;
   exe := target + '\clippings.exe';
   backup := RecoveryDirectory + '\clippings-0.58.exe';
-  ownInstall := (VersionOf(exe) = '1.0.0.0') and
+  ownInstall := ((VersionOf(exe) = '1.0.0.0') or (VersionOf(exe) = '1.0.1.0')) and
     (NotLegacyTarget or FileExists(backup));
   if FileExists(exe) and (not ownInstall) then begin
     if NotLegacyTarget or (VersionOf(exe) <> '0.58.0.0') then begin
@@ -195,7 +195,7 @@ begin
       if CompareText(GetSHA256OfFile(exe), GetSHA256OfFile(backup)) <> 0 then begin
         Result := 'Existing legacy recovery executable differs. Installation stopped.'; exit;
       end;
-    end else if not FileCopy(exe, backup, True) then begin
+    end else if not CopyFile(exe, backup, True) then begin
       Result := 'Could not back up the legacy executable. Installation stopped.'; exit;
     end;
     if CompareText(GetSHA256OfFile(exe), GetSHA256OfFile(backup)) <> 0 then begin
@@ -217,8 +217,8 @@ begin
   temp := exe + '.restore-pending';
   if (not NoReparseAncestors(exe)) or (not NoReparseAncestors(backup)) or
      (not FileExists(backup)) or FileExists(temp) then exit;
-  if FileExists(exe) and (VersionOf(exe) <> '1.0.0.0') then exit;
-  if FileCopy(backup, temp, True) then
+  if FileExists(exe) and (VersionOf(exe) <> '1.0.0.0') and (VersionOf(exe) <> '1.0.1.0') then exit;
+  if CopyFile(backup, temp, True) then
     if CompareText(GetSHA256OfFile(temp), GetSHA256OfFile(backup)) = 0 then
       MoveFileExW(temp, exe, $1 or $8);
 end;
@@ -246,12 +246,12 @@ begin
   backup := RecoveryDirectory + '\clippings-0.58.exe';
   if (CompareText(ExpandConstant('{app}'), LegacyDirectory) <> 0) or
      (not FileExists(backup)) then exit;
-  if VersionOf(exe) <> '1.0.0.0' then begin
+  if (VersionOf(exe) <> '1.0.0.0') and (VersionOf(exe) <> '1.0.1.0') then begin
     MsgBox('The installed executable changed. The recovery copy has been retained.', mbInformation, MB_OK);
     exit;
   end;
   temp := exe + '.restore-pending';
-  if FileExists(temp) or (not FileCopy(backup, temp, True)) then begin
+  if FileExists(temp) or (not CopyFile(backup, temp, True)) then begin
     MsgBox('Could not prepare the legacy executable. The recovery copy has been retained.', mbError, MB_OK);
     exit;
   end;

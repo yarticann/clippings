@@ -7,12 +7,55 @@ use std::time::Duration;
 
 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
 
-use super::audio_diagnostics::{CaptureDiagnostics, PacketMetadata, PacketTiming};
+use super::audio_diagnostics::{
+    AudioFormat, CaptureDiagnostics, PacketMetadata, PacketTiming, SampleEncoding,
+};
 
 const QUEUE_BLOCKS: usize = 8;
 const TARGET_RATE: u32 = 48_000;
 const TARGET_CHANNELS: usize = 2;
 const BUFFER_DURATION_HNS: i64 = 3_500_000; // 350 ms
+
+fn describe_format(format: &WaveFormat) -> AudioFormat {
+    let encoding = match format.get_subformat() {
+        Ok(SampleType::Float) => SampleEncoding::Float,
+        Ok(SampleType::Int) => SampleEncoding::IntegerPcm,
+        _ => SampleEncoding::Unknown,
+    };
+    AudioFormat {
+        encoding,
+        sample_rate: format.get_samplespersec(),
+        channels: format.get_nchannels(),
+        container_bits: format.get_bitspersample(),
+        valid_bits: format.get_validbitspersample(),
+        block_align: format.get_blockalign(),
+        channel_mask: format.get_dwchannelmask(),
+    }
+}
+
+fn is_mixer_format(format: AudioFormat) -> bool {
+    format.encoding == SampleEncoding::Float
+        && format.sample_rate == TARGET_RATE
+        && format.channels as usize == TARGET_CHANNELS
+        && format.container_bits == 32
+        && format.valid_bits == 32
+        && format.block_align == 8
+        && format.channel_mask == 3
+}
+
+/// Decode only the explicitly requested, successfully initialized WASAPI format.
+/// Native endpoint PCM is converted by the shared-mode audio engine.
+fn decode_stereo_float32(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() % (4 * TARGET_CHANNELS) != 0 {
+        return None;
+    }
+    Some(
+        bytes
+            .chunks_exact(4)
+            .map(|raw| f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+            .collect(),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureKind {
@@ -182,6 +225,9 @@ fn capture_loop(
     let mut client = device
         .get_iaudioclient()
         .map_err(|error| format!("activate audio client for {friendly_name}: {error}"))?;
+    // The endpoint's engine format is diagnostic only. The bytes returned by
+    // GetBuffer use the format passed to Initialize, not this mix format.
+    let endpoint_mix = client.get_mixformat().ok().as_ref().map(describe_format);
     let format = WaveFormat::new(
         32,
         32,
@@ -190,6 +236,12 @@ fn capture_loop(
         TARGET_CHANNELS,
         None,
     );
+    let stream_format = describe_format(&format);
+    if !is_mixer_format(stream_format) {
+        return Err(format!(
+            "unsupported capture stream format for {friendly_name}: {stream_format:?}"
+        ));
+    }
     client
         .initialize_client(
             &format,
@@ -201,6 +253,10 @@ fn capture_loop(
             None,
         )
         .map_err(|error| format!("initialize audio stream for {friendly_name}: {error}"))?;
+    timing
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_formats(endpoint_mix, stream_format);
     let event = client
         .set_get_eventhandle()
         .map_err(|error| format!("create audio event for {friendly_name}: {error}"))?;
@@ -256,22 +312,22 @@ fn capture_loop(
             if bytes.is_empty() {
                 break;
             }
-            // The requested WASAPI format is interleaved 32-bit float stereo.
-            // Validate complete stereo frames, then decode contiguous bytes in one
-            // pass instead of repeatedly pop_front()'ing a VecDeque.
-            if bytes.len() % (4 * TARGET_CHANNELS) != 0 {
-                break 'capture Err(format!(
-                    "WASAPI returned a packet that is not aligned to 32-bit stereo frames from {friendly_name} ({} bytes)",
-                    bytes.len()
-                ));
-            }
-
             let raw_bytes = bytes.make_contiguous();
-            let mut samples = Vec::with_capacity(raw_bytes.len() / 4);
-            for raw in raw_bytes.chunks_exact(4) {
-                samples.push(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]));
-            }
-            if samples.iter().any(|sample| !sample.is_finite()) {
+            let Some(samples) = decode_stereo_float32(raw_bytes) else {
+                timing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .malformed_packet();
+                break 'capture Err(format!(
+                    "WASAPI returned a packet not aligned to 32-bit stereo frames from {friendly_name} ({} bytes)",
+                    raw_bytes.len()
+                ));
+            };
+            let valid_samples = timing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .observe_samples(&samples);
+            if !valid_samples {
                 break 'capture Err(format!(
                     "WASAPI returned non-finite float samples from {friendly_name}"
                 ));
@@ -326,6 +382,42 @@ mod tests {
     #[test]
     fn capture_worker_queue_is_bounded() {
         assert_eq!(QUEUE_BLOCKS, 8);
+    }
+
+    #[test]
+    fn stream_format_is_distinct_from_native_endpoint_formats() {
+        let stream = describe_format(&WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None));
+        assert!(is_mixer_format(stream));
+        for (bits, valid, rate, channels) in [
+            (16, 16, 44_100, 1),
+            (24, 24, 96_000, 2),
+            (32, 24, 48_000, 6),
+        ] {
+            let native = describe_format(&WaveFormat::new(
+                bits,
+                valid,
+                SampleType::Int,
+                rate,
+                channels,
+                None,
+            ));
+            assert_eq!(native.encoding, SampleEncoding::IntegerPcm);
+            assert_eq!(native.sample_rate, rate as u32);
+            assert_eq!(native.channels, channels as u16);
+            assert_eq!(native.valid_bits, valid as u16);
+            assert!(!is_mixer_format(native));
+        }
+    }
+
+    #[test]
+    fn float_stream_decoding_preserves_amplitude_and_frame_boundaries() {
+        let values = [0.0f32, 0.25, -0.5, 1.25, -1.0, 0.75];
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(decode_stereo_float32(&bytes).unwrap(), values);
+        for len in [1, 3, 4, 7, 9] {
+            assert!(decode_stereo_float32(&bytes[..len]).is_none());
+        }
+        assert!(decode_stereo_float32(&[]).unwrap().is_empty());
     }
 
     #[test]

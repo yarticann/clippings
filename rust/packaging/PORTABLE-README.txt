@@ -1,4 +1,4 @@
-clippings 1.0.0 — Windows x64
+clippings 1.0.1 — Windows x64
 
 Extract the entire ZIP into a writable folder. Open clippings.exe.
 Keep portable.mode beside the executable. Settings and default clips are

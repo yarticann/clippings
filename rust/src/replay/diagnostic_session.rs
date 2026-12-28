@@ -11,7 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use super::audio_diagnostics::{CaptureDiagnostics, LatePacketStats, StreamAudioDiagnostics};
+use super::audio_diagnostics::{
+    CaptureDiagnostics, LatePacketStats, MixSignalDiagnostics, StreamAudioDiagnostics,
+};
 use super::audio_microphone::MicrophoneDiagnostics;
 use super::audio_microphone::{FALLBACK_STREAM_ID, PRIMARY_STREAM_ID};
 use super::audio_pipeline::AudioPipelineConfig;
@@ -96,6 +98,7 @@ struct Snapshot {
     dropped_snapshots: u64,
     video: Option<VideoStats>,
     microphone: Option<MicrophoneDiagnostics>,
+    mix_signal: Option<MixSignalDiagnostics>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +123,8 @@ struct JsonSnapshot<'a> {
     video: Option<VideoStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     microphone: Option<&'a MicrophoneDiagnostics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mix_signal: Option<MixSignalDiagnostics>,
 }
 
 fn write_snapshot(
@@ -153,6 +158,7 @@ fn write_snapshot(
         streams,
         video,
         microphone: snapshot.microphone.as_ref(),
+        mix_signal: snapshot.mix_signal,
     };
     serde_json::to_writer(&mut *output, &record).map_err(|e| e.to_string())?;
     output.write_all(b"\n").map_err(|e| e.to_string())
@@ -168,6 +174,7 @@ pub struct DiagnosticWriter {
     dropped: u64,
     video_stats: Option<Arc<Mutex<VideoStats>>>,
     microphone: Option<MicrophoneDiagnostics>,
+    mix_signal: Option<MixSignalDiagnostics>,
 }
 
 impl DiagnosticWriter {
@@ -235,6 +242,7 @@ impl DiagnosticWriter {
             dropped: 0,
             video_stats: None,
             microphone: None,
+            mix_signal: None,
         })
     }
 
@@ -249,6 +257,7 @@ impl DiagnosticWriter {
                 .as_ref()
                 .and_then(|stats| stats.lock().ok().map(|s| *s)),
             microphone: self.microphone.clone(),
+            mix_signal: self.mix_signal,
         };
         if let Some(sender) = &self.sender {
             match sender.try_send(snapshot) {
@@ -266,6 +275,10 @@ impl DiagnosticWriter {
 
     pub fn set_microphone_trace(&mut self, trace: Vec<super::audio_trace::MicTraceWindow>) {
         self.microphone_trace = trace;
+    }
+
+    pub fn set_mix_signal(&mut self, stats: MixSignalDiagnostics) {
+        self.mix_signal = Some(stats);
     }
 
     pub fn set_microphone_stats(&mut self, stats: Option<MicrophoneDiagnostics>) {
@@ -354,6 +367,7 @@ mod tests {
             dropped_snapshots: 3,
             video: None,
             microphone: None,
+            mix_signal: None,
         };
         let mut bytes = Vec::new();
         write_snapshot(&mut bytes, &id, &identities(), &snapshot, snapshot.video).unwrap();
@@ -377,6 +391,7 @@ mod tests {
             dropped_snapshots: 0,
             video: None,
             microphone: None,
+            mix_signal: None,
             microphone_trace: vec![MicTraceWindow {
                 pts_us: 20_000,
                 frames: 960,

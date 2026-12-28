@@ -78,6 +78,10 @@ pub struct AudioPipeline {
 }
 
 impl AudioPipeline {
+    pub fn mix_signal_diagnostics(&self) -> super::audio_diagnostics::MixSignalDiagnostics {
+        self.mixer.signal_diagnostics()
+    }
+
     pub fn microphone_diagnostics(&self) -> Option<super::audio_microphone::MicrophoneDiagnostics> {
         self.microphone
             .as_ref()

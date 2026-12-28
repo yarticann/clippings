@@ -1,12 +1,12 @@
-//! Restrained violet surfaces, with highlights drawn from the logo gradient.
-pub const BACKGROUND: u32 = 0x17131e;
-pub const RAIL: u32 = 0x1b1623;
-pub const SIDEBAR: u32 = 0x201a2a;
-pub const SURFACE: u32 = 0x262031;
-pub const RAISED: u32 = 0x2d253b;
-pub const BORDER: u32 = 0x393046;
-pub const BORDER_STRONG: u32 = 0x4b3c5d;
-pub const SELECTED: u32 = 0x493364;
+//! AMOLED-black foundations with restrained neutral surfaces and a user-selected accent.
+pub const BACKGROUND: u32 = 0x000000;
+pub const RAIL: u32 = 0x080808;
+pub const SIDEBAR: u32 = 0x0c0c0c;
+pub const SURFACE: u32 = 0x121212;
+pub const RAISED: u32 = 0x1c1c1c;
+pub const BORDER: u32 = 0x292929;
+pub const BORDER_STRONG: u32 = 0x383838;
+pub const SELECTED: u32 = 0x29212f;
 pub const LAVENDER: u32 = 0xf3d9ff;
 pub const HIGHLIGHT: u32 = 0xd1aff2;
 pub const PURPLE: u32 = 0x9560cf;
@@ -20,23 +20,66 @@ pub const WARNING: u32 = 0xffcf83;
 pub const WHITE: u32 = 0xffffff;
 
 use crate::theme::ResolvedTheme;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static CURRENT_ACCENT: AtomicU32 = AtomicU32::new(PURPLE);
 
 pub fn set_theme(theme: ResolvedTheme) {
     LIGHT.store(theme == ResolvedTheme::Light, Ordering::Relaxed);
 }
 
+pub fn set_accent(value: u32) {
+    CURRENT_ACCENT.store(value, Ordering::Relaxed);
+}
+
+/// Button and control glyphs stay neutral for consistent contrast in either theme.
+pub fn button_icon() -> u32 {
+    if LIGHT.load(Ordering::Relaxed) {
+        0x000000
+    } else {
+        WHITE
+    }
+}
+
 pub fn color(value: u32) -> u32 {
-    color_for(
-        if LIGHT.load(Ordering::Relaxed) {
-            ResolvedTheme::Light
-        } else {
-            ResolvedTheme::Dark
-        },
-        value,
-    )
+    let theme = if LIGHT.load(Ordering::Relaxed) {
+        ResolvedTheme::Light
+    } else {
+        ResolvedTheme::Dark
+    };
+    let accent = CURRENT_ACCENT.load(Ordering::Relaxed);
+    match value {
+        // Every semantic accent token resolves from the user's current selection,
+        // in both themes (including active icons, labels, and primary controls).
+        PRIMARY | PURPLE | LAVENDER | HIGHLIGHT => {
+            if theme == ResolvedTheme::Light {
+                let channel = |shift: u32| (((accent >> shift) & 255) * 65 / 100) << shift;
+                channel(16) | channel(8) | channel(0)
+            } else {
+                accent
+            }
+        }
+        // Selected/pressed surfaces are a tint of the same accent in either theme.
+        SELECTED => {
+            let base = if theme == ResolvedTheme::Light {
+                255
+            } else {
+                24
+            };
+            let mix = if theme == ResolvedTheme::Light {
+                22
+            } else {
+                30
+            };
+            let blend = |shift: u32| {
+                let channel = (accent >> shift) & 255;
+                ((channel * mix + base * (100 - mix)) / 100) << shift
+            };
+            blend(16) | blend(8) | blend(0)
+        }
+        _ => color_for(theme, value),
+    }
 }
 
 pub fn color_for(theme: ResolvedTheme, value: u32) -> u32 {

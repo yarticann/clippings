@@ -545,6 +545,11 @@ pub struct Settings {
     #[serde(deserialize_with = "deserialize_accent_color")]
     pub accent_color: AccentColor,
     pub sound_effects_enabled: bool,
+    pub notifications_enabled: bool,
+    pub notify_clip_saved: bool,
+    pub notify_buffer_state: bool,
+    pub notify_errors: bool,
+    pub notify_recovery: bool,
     pub clip_sound_enabled: bool,
     pub clip_sound_path: Option<PathBuf>,
     pub clip_sound_volume: u32,
@@ -571,6 +576,11 @@ impl Default for Settings {
             nvenc_preset: NvencPreset::Balanced,
             accent_color: AccentColor::Violet,
             sound_effects_enabled: true,
+            notifications_enabled: true,
+            notify_clip_saved: true,
+            notify_buffer_state: true,
+            notify_errors: true,
+            notify_recovery: true,
             clip_sound_enabled: true,
             clip_sound_path: None,
             clip_sound_volume: 100,
@@ -762,6 +772,9 @@ mod tests {
         assert_eq!(settings.nvenc_preset, NvencPreset::Balanced);
         assert_eq!(settings.accent_color, AccentColor::Violet);
         assert!(settings.sound_effects_enabled);
+        assert!(settings.notifications_enabled);
+        assert!(settings.notify_clip_saved && settings.notify_buffer_state);
+        assert!(settings.notify_errors && settings.notify_recovery);
         settings.replay_duration_seconds = u32::MAX;
         settings.video_bitrate_mbps = 0;
         settings.validate();
@@ -843,6 +856,11 @@ mod tests {
             nvenc_preset: NvencPreset::Performance,
             accent_color: AccentColor::Rose,
             sound_effects_enabled: false,
+            notifications_enabled: true,
+            notify_clip_saved: true,
+            notify_buffer_state: true,
+            notify_errors: true,
+            notify_recovery: true,
             clip_sound_enabled: false,
             clip_sound_path: Some(PathBuf::from("custom.wav")),
             clip_sound_volume: 37,
@@ -909,6 +927,11 @@ mod tests {
             nvenc_preset: NvencPreset::Quality,
             accent_color: AccentColor::Blue,
             sound_effects_enabled: true,
+            notifications_enabled: true,
+            notify_clip_saved: true,
+            notify_buffer_state: true,
+            notify_errors: true,
+            notify_recovery: true,
             clip_sound_enabled: true,
             clip_sound_path: Some(folder.join("sound.wav")),
             clip_sound_volume: 73,
