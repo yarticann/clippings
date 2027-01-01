@@ -1,4 +1,6 @@
-<h1><img src="rust/assets/clippings-mark.png" width="64" height="64" alt=""> clippings</h1>
+<h1><img src="rust/assets/clippings-mark.png" width="64" height="64" alt="clippings logo"> clippings</h1>
+
+**notice: this project is vibecoded.**
 
 A lightweight Windows replay recorder for saving the moments you just played.
 The Rust 1.0 application lives in [rust/](rust/).
